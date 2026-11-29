@@ -110,14 +110,15 @@ export function openLinuxComposeHost(options){
   return composeHost(options);
 }
 
-export async function openLinuxComposeRecoveryHost({recoveryPlan,selectionDigest,authorize,...options}={}){
+export async function openLinuxComposeRecoveryHost({recoveryPlan,selectionDigest,authorize,restart=null,...options}={}){
   need(process.platform==='linux'&&process.geteuid()===0,'compose_host_platform');
   const {installationDirectory,planFile,generationDirectory}=options;
   for(const file of [installationDirectory,planFile,generationDirectory])protectedParents(absolute(file));
   protectedPath(planFile,stat=>stat.isFile());
   const installation=openInstallationStore(installationDirectory);
   try{
-    const recovery=await prepareLinuxComposeRecovery({installation,installationDirectory,planFile,recoveryPlan,selectionDigest,authorize,
+    const recovery=await prepareLinuxComposeRecovery({installation,installationDirectory,planFile,recoveryPlan,selectionDigest,authorize,restart,
+      pinLegacyDirectory(directory){protectedParents(absolute(directory));return protectedPath(directory,stat=>stat.isDirectory());},
       pinRuntimeRoot(root){protectedParents(absolute(root));return protectedPath(root,stat=>stat.isDirectory());}});
     writeLinuxComposeDeployment(recovery.plan,generationDirectory);
     return composeHost({...options,installationStore:installation},recovery);
@@ -130,7 +131,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
   need(!socketPath.includes(' '),'compose_host_socket');
   for(const filename of [installationDirectory,planFile,generationDirectory,socketPath,pidFile])protectedParents(filename);
   const planIdentity=protectedPath(planFile,stat=>stat.isFile()),outputIdentity=protectedPath(generationDirectory,stat=>stat.isDirectory());
-  const planBytes=readDeploymentFile(planFile,65536),plan=JSON.parse(planBytes);
+  const planBytes=readDeploymentFile(planFile,65536),plan=recovery?.plan??JSON.parse(planBytes);
   const generated=renderLinuxCompose(plan,generationDirectory),compose=JSON.parse(generated['compose.json']);
   const clockInputs=verifyLinuxComposeClockInputs(plan);
   const pairingInputs=verifyLinuxComposePairingInputs(plan);
@@ -261,7 +262,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
       const {before,images,referenceBefore}=prepared;
       verifyFiles();verifyAdmissionInputs();assertFreshProject();
       recovery?.assertCurrent();
-      recovery?.assertSeed();
+      recovery?.assertStorage();
       need(equal(before,parents()),'compose_host_parent_changed');
       run([...composeArgs,'up','--detach','--no-build','--pull','never','--no-recreate'],45000);
       const after=parents();
@@ -294,6 +295,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
         }
       }
       return {controller:pids.controller,seamer:pids.seamer,runtime_binding:{project,daemon,containers,networks,images,
+        ...(recovery&&{recovery:recovery.binding}),
         ...(privateNamespace&&{core_containment}),...(reference&&{reference_groups:referenceBefore})}};
     }
     function binding(record){
@@ -483,11 +485,12 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
           if(!reference)return {record,admissions};
           return {record,admissions,referenceAdmissions:Object.fromEntries(coreRoles.map(role=>[role,providers.get(role).admission]))};
         }catch(error){
-          await closeChannels();
           if(recovery&&startedHere){
             starting=false;
-            try{host.retire();}catch(retirement){throw new AggregateError([error,retirement],'compose_recovery_retirement');}
-          }
+            const settled=await Promise.allSettled([Promise.resolve().then(closeChannels),Promise.resolve().then(()=>host.retire())]);
+            const failures=settled.filter(result=>result.status==='rejected').map(result=>result.reason);
+            if(failures.length)throw new AggregateError([error,...failures],'compose_recovery_retirement');
+          }else await closeChannels();
           throw error;
         }
         finally{starting=false;}

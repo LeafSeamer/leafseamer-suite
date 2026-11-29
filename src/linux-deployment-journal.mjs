@@ -223,7 +223,10 @@ export function linuxDeploymentJournal({root,installation,available,database,pra
     const observations={
       schemaRevision:version,
       current:()=>lookup(),
-      lookup(id){need(matches(id,uuid),'linux_deployment_generation');return lookup(id);},
+      lookup(id,revision){
+        need(matches(id,uuid)&&(revision===undefined||Number.isInteger(revision)&&revision>=1&&revision<=4),'linux_deployment_generation');
+        return lookup(id,revision);
+      },
       recoveryRetirement,close
     };
     if(runtime===null)return Object.freeze(observations);

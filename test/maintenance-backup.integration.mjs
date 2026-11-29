@@ -424,9 +424,9 @@ async function composeRecoveryFixture(f,scopes,distributions,generation,dataDire
   await fs.writeFile(planFile,canonical(plan),{mode:0o600});
   const {openNativeClock}=await import(pathToFileURL(path.join(distributions.controller.directory,'native-clock.mjs')));
   const options={installationDirectory:f.root,planFile,generationDirectory,source:openNativeClock()};
-  return {plan,options,configurationDigest:digest(plan),async prepareGroups(){
+  return {plan,options,configurationDigest:digest(plan),async prepareGroups(generationId=generation){
     for(const role of roles){
-      const {groupPath}=linuxContainerCgroup({driver:'cgroupfs',generationId:generation,role});
+      const {groupPath}=linuxContainerCgroup({driver:'cgroupfs',generationId,role});
       const group='/sys/fs/cgroup'+groupPath;
       await fs.mkdir(group);groups.push(group);
     }
@@ -465,31 +465,71 @@ async function checkComposeRecoveryStartup(f,fixture,recoveryPlan,selection){
   f.close();
   const {openLinuxComposeHost,openLinuxComposeRecoveryHost}=await import('@leafseamer/suite/linux-compose-host');
   const options={...fixture.options,recoveryPlan,selectionDigest:selection.selection_digest,
-    authorize({configuration_digest,preparation_distributions_digest,secret_bindings_digest}){
+    authorize({configuration_digest,preparation_distributions_digest,secret_bindings_digest,restart,retirement_digest}){
       return {allowed:true,selection_digest:selection.selection_digest,release_manifest_digest:selection.deployment.release_manifest_digest,
-        configuration_digest,preparation_distributions_digest,secret_bindings_digest};
+        configuration_digest,preparation_distributions_digest,secret_bindings_digest,
+        ...(restart&&{runtime_generation_id:restart.runtimeGenerationId,retirement_digest})};
     }};
-  await fixture.prepareGroups();
-  let host;
-  try{
-    await assert.rejects(openLinuxComposeRecoveryHost({...options,selectionDigest:digest('obsolete choice')}),{code:'compose_recovery_selection'});
-    await assert.rejects(openLinuxComposeRecoveryHost({...options,authorize:()=>({allowed:false})}),{code:'compose_recovery_authority'});
-    host=await openLinuxComposeRecoveryHost(options);
-    const outcome=await host.startSupervised();
+  const roles=['controller','seamer'],databases=roles.map(role=>path.join(fixture.plan[role].data_dir,role+'.sqlite'));
+  async function assertClosed(outcome){
     assert.equal(outcome.record.phase,'running');
-    assert.deepEqual(Object.keys(outcome.admissions).sort(),['controller','seamer']);
-    for(const role of ['controller','seamer']){
+    assert.deepEqual(Object.keys(outcome.admissions).sort(),roles);
+    for(const role of roles){
       const selected=selection.deployment.services.find(({scope})=>scope.authority===role);
       assert.equal(outcome.admissions[role].receipt.gate_state,'closed');
       assert.equal(outcome.admissions[role].policy.database_instance_id,selected.scope.database_instance_id);
       assert.equal((await fs.stat(fixture.plan[role].data_dir)).uid,fixture.plan[role].uid);
     }
+  }
+  let host;
+  try{
+    await fixture.prepareGroups();
+    await assert.rejects(openLinuxComposeRecoveryHost({...options,selectionDigest:digest('obsolete choice')}),{code:'compose_recovery_selection'});
+    await assert.rejects(openLinuxComposeRecoveryHost({...options,authorize:()=>({allowed:false})}),{code:'compose_recovery_authority'});
+    host=await openLinuxComposeRecoveryHost(options);
+    let outcome=await host.startSupervised();
+    await assertClosed(outcome);
     assert.equal(host.retire().phase,'retired');
     await host.close();
     host=null;
     const ordinary=openLinuxComposeHost(fixture.options);
     try{await assert.rejects(ordinary.startSupervised(),{code:'linux_recovery_start_required'});}
     finally{await ordinary.close();}
+    const fileIds=async()=>Promise.all(databases.map(async file=>{
+      const {dev,ino}=await fs.stat(file,{bigint:true});
+      return [dev,ino];
+    }));
+    const originals=await fileIds(),binding=outcome.record.detail.runtime_binding.recovery;
+    for(let index=0;index<2;index++){
+      const previousGenerationId=outcome.record.intent.generation_id,runtimeGenerationId=crypto.randomUUID();
+      const generationDirectory=path.join(path.dirname(fixture.options.generationDirectory),'runtime-'+index);
+      const resume={...options,generationDirectory,restart:{previousGenerationId,runtimeGenerationId}};
+      await assert.rejects(openLinuxComposeRecoveryHost({...resume,authorize(input){
+        return {...options.authorize(input),retirement_digest:digest('obsolete retirement')};
+      }}),{code:'compose_recovery_authority'});
+      if(index===0){
+        await fs.link(databases[0],databases[0]+'.other');
+        try{await assert.rejects(openLinuxComposeRecoveryHost(resume),{code:'linux_recovery_data'});}
+        finally{await fs.unlink(databases[0]+'.other');}
+      }
+      await fixture.prepareGroups(runtimeGenerationId);
+      host=await openLinuxComposeRecoveryHost(resume);
+      const prior=outcome;
+      outcome=await host.startSupervised();
+      await assertClosed(outcome);
+      assert.equal(outcome.record.intent.generation_id,runtimeGenerationId);
+      assert.deepEqual(outcome.record.detail.runtime_binding.recovery,binding);
+      for(const role of roles)assert.notEqual(outcome.admissions[role].receipt.member_boot_id,prior.admissions[role].receipt.member_boot_id);
+      assert.deepEqual(await fileIds(),originals);
+      assert.equal(host.retire().phase,'retired');
+      await host.close();
+      host=null;
+    }
+    for(const file of databases){
+      const db=new DatabaseSync(file,{readOnly:true});
+      try{assert.equal(db.prepare('SELECT count(*) AS count FROM service_boot').get().count,3);}
+      finally{db.close();}
+    }
   }finally{
     try{if(host?.startedHere()&&host.current().phase!=='retired')host.retire();}
     finally{if(host)await host.close();await fixture.cleanup();}
@@ -1328,7 +1368,7 @@ for(const standalone of [false,true])test(standalone?'recovers and starts the st
       assert.deepEqual(f.reopen().backupMaintenance().getActiveDeployment(),activated);
     }
     if(composeFixture){
-      await t.test('starts both recovered databases in new closed Compose containers',()=>checkComposeRecoveryStartup(f,composeFixture,composePlan,activated));
+      await t.test('starts and restarts both recovered databases in closed Compose containers',()=>checkComposeRecoveryStartup(f,composeFixture,composePlan,activated));
       assert.deepEqual(await fs.readFile(output),verifiedBytes);
       assert.deepEqual(f.reopen().backupMaintenance().getActiveDeployment(),activated);
     }

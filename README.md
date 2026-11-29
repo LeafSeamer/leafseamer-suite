@@ -503,6 +503,8 @@ Suite 在 `check_recovery_site_review` 与 `adopt_recovery_site_review` 核对�
 
 授权决定核对当前选择、发行、Compose 配置、准备时使用的制品分发及秘密绑定摘要。Suite 查回旧 Compose 部署的退役与端点关闭证据，复制两库并生成受保护的 Compose 文件。随后调用 `startSupervised()`，宿主在启动及准入时核对当前选择和实际数据挂载。两个核心的闭锁回执可分别查询，`retire()` 沿用 Compose 账本记录关闭。碰到已有新代目录或未知启动状态时保留原尝试供核对。
 
+两端均已退役后，保持已审核的 `planFile` 与数据目录，使用新的 `generationDirectory` 并传入 `restart: {previousGenerationId, runtimeGenerationId}`。`previousGenerationId` 是账本最新退役的运行代，`runtimeGenerationId` 使用未占用的 UUID，并为两端创建对应的空父 cgroup。授权决定还要匹配 `runtime_generation_id` 和 `retirement_digest`。续启使用原 SQLite 文件及其日志，两端重新闭锁认证。若首次恢复组合由尚未登记恢复绑定的版本启动，首次续启还需提供 `restart.previousGenerationDirectory`，用于核对上一代 Compose 配置摘要。
+
 ### 启动 Windows 独立 Controller 恢复代
 
 Windows 的安装账本接受独立 Controller 的活动部署基线。激活后，可信本机程序从 `@leafseamer/suite/windows-native-host` 打开 `openWindowsNativeHost({installationDirectory})`，并调用 `startRecovery({plan, configuration, selectionDigest, authorize})`。部署计划使用 `leafseamer.windows-native-recovery/1`，包含已激活的部署计划引用、发行摘要、新代 ID 和 Controller 配置引用。现场审核固定配置摘要，配置格式为 `leafseamer.windows-native-core/1`，包含安装 ID、构建清单固定的 Controller 制品目录、回环端口和绑定新库身份的监督启动策略。

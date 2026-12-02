@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import {once} from 'node:events';
-import {openInstallationStore} from './installation-store.mjs';
+import {createInstallationStore,openInstallationStore} from './installation-store.mjs';
 import {composeServiceStorage,openLinuxComposeHost,openLinuxComposeRecoveryRetirementHost} from './linux-compose-host.mjs';
 import {requireValue as need} from './import-input.mjs';
 import {prepareComposeGui,readDeploymentFile} from './linux-ingress.mjs';
 
 const usage=`Usage:
+  leafseamer-compose init-installation --installation DIR
   leafseamer-compose init-seamer-storage --data-dir DIR --image DIGEST
   leafseamer-compose init-controller-storage --data-dir DIR --image DIGEST
   leafseamer-compose controller-storage-status --data-dir DIR --image DIGEST
@@ -145,9 +146,10 @@ async function main(args){
   const prepareGui=action==='prepare-gui';
   need(process.platform==='linux'&&(prepareGui||process.geteuid()===0),'compose_admin_platform');
   const storage=['init-seamer-storage','init-controller-storage','controller-storage-status'].includes(action);
-  need(prepareGui||storage||['status','run','retire'].includes(action),'compose_admin_arguments');
+  const installationOnly=action==='init-installation'||action==='status';
+  need(prepareGui||storage||installationOnly||['run','retire'].includes(action),'compose_admin_arguments');
   const keys=prepareGui?['plan','output-parent','site-label']:storage?['data-dir','image','docker-socket','docker-pid-file']:
-    action==='status'?['installation']:['installation','plan','generation','docker-socket','docker-pid-file',
+    installationOnly?['installation']:['installation','plan','generation','docker-socket','docker-pid-file',
     ...(action==='run'?['controller-dist']:['selection-digest','runtime-generation'])];
   let parsed;
   try{
@@ -177,6 +179,13 @@ async function main(args){
   const {installation:installationDirectory,plan:planFile,generation:generationDirectory}=values;
   need(installationDirectory,'compose_admin_arguments');
   const endpoint=statusEndpoint(installationDirectory);
+  if(action==='init-installation'){
+    const identity=createInstallationStore(installationDirectory);
+    const installation=openInstallationStore(installationDirectory);
+    try{installation.initializeLinuxDeploymentJournal();}finally{installation.close();}
+    emit({host_installation_id:identity.host_installation_id});
+    return 0;
+  }
   if(action==='status'){emit(await readLiveStatus(endpoint)??view(query(installationDirectory)));return 0;}
   need(planFile&&generationDirectory&&(action!=='run'||values['controller-dist']),'compose_admin_arguments');
   const hostOptions={installationDirectory,planFile,generationDirectory,socketPath:values['docker-socket'],

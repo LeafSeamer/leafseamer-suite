@@ -465,11 +465,22 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const projectFor=(id,hostId=installation.host_installation_id)=>'leafseamer-'+hostId.replaceAll('-','')+'-'+id.replaceAll('-','');
   if(manage){
     ({openLinuxComposeHost}=await import('../dist/linux-compose-host.mjs'));
-    const {createInstallationStore,openInstallationStore}=await import('../dist/installation-store.mjs');
+    const {openInstallationStore}=await import('../dist/installation-store.mjs');
     fs.mkdirSync(installationDirectory,{mode:0o700});
-    installation=createInstallationStore(installationDirectory);
-    const store=openInstallationStore(installationDirectory);
-    try{store.initializeLinuxDeploymentJournal();}finally{store.close();}
+    const admin=file('../dist/linux-compose-admin.mjs');
+    const initialize=[admin,'init-installation','--installation',installationDirectory];
+    fs.chmodSync(installationDirectory,0o750);
+    const shared=spawnSync(process.execPath,initialize,{encoding:'utf8'});
+    assert.equal(shared.status,1);
+    assert.equal(JSON.parse(shared.stderr).error,'compose_admin_directory');
+    assert.deepEqual(fs.readdirSync(installationDirectory),[]);
+    fs.chmodSync(installationDirectory,0o700);
+    installation=JSON.parse(run(process.execPath,initialize));
+    const repeated=spawnSync(process.execPath,initialize,{encoding:'utf8'});
+    assert.equal(repeated.status,1);
+    assert.equal(JSON.parse(repeated.stderr).error,'installation_initialization_conflict');
+    assert.equal(parseFile(path.join(installationDirectory,'installation.marker')).host_installation_id,installation.host_installation_id);
+    assert.deepEqual(JSON.parse(run(process.execPath,[admin,'status','--installation',installationDirectory])),{generation_id:null,phase:'empty'});
     project=projectFor(generationId);
     const unchanged=fs.readFileSync(composePath);
     fs.appendFileSync(composePath,'\n');

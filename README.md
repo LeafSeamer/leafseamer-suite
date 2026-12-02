@@ -149,7 +149,16 @@ docker compose -p leafseamer -f /srv/leafseamer/generation/compose.json stop
 
 ### Linux 宿主启停账本
 
-可信首次安装流程在确认无旧运行代后，调用 `openInstallationStore(...).initializeLinuxDeploymentJournal()`，创建与安装身份绑定的 `linux-deployment.db` 和标记。此账本有独立的 SQLite 事务和追加记录，既有安装库沿用原 Schema。日常打开使用 `openLinuxDeploymentJournal({launch, endpointClosure})`。两个同步回调由可信宿主装配提供，且应使用有界的本机运行时操作。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) · [SQLite 同步设置](https://www.sqlite.org/pragma.html#pragma_synchronous)
+首次部署受监督的 Compose 服务前，确认宿主没有待退役的旧运行代。在受保护的宿主目录下，为 Suite 预建一个由 root 所有、权限为 `0700` 的专用空目录，与 Controller、Seamer 的数据目录分开。以 root 执行以下命令。
+
+```sh
+leafseamer-compose init-installation --installation /srv/leafseamer/installation
+leafseamer-compose status --installation /srv/leafseamer/installation
+```
+
+第一条命令创建宿主安装库和与安装身份绑定的 Linux 启停账本，完成后输出 `host_installation_id`。第二条命令读取账本，新安装应返回 `{"generation_id":null,"phase":"empty"}`。后续 `run`、`status` 和 `retire` 均指定同一安装目录。初始化遇到非空目录会拒绝。回执丢失时用 `status` 核对；如初始化中断且账本无法打开，保留原目录以供恢复。
+
+编程装配使用 `openInstallationStore(...).initializeLinuxDeploymentJournal()` 创建 `linux-deployment.db` 和标记。此账本有独立的 SQLite 事务和追加记录，既有安装库沿用原 Schema。日常打开使用 `openLinuxDeploymentJournal({launch, endpointClosure})`。两个同步回调由可信宿主装配提供，且应使用有界的本机运行时操作。[SQLite 事务](https://www.sqlite.org/lang_transaction.html) · [SQLite 同步设置](https://www.sqlite.org/pragma.html#pragma_synchronous)
 
 - `start(intent)` 接收 `generation_id`、`driver`、`compose_digest` 和两端服务及数据库身份。先持久预留，再调用 `launch`。回调返回两端已核对的本机 PID，账本绑定其实际父组。
 - `closeIntake(generationId)` 持久关闭旧代启动入口。宿主停止旧运行后调用 `observeRetirement(generationId)`。两个原组均为空时才查询端点，`endpointClosure` 返回已核对的端点证据摘要，待核对时返回 `null`。

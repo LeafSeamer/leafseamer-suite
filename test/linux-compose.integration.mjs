@@ -153,6 +153,50 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       '--mount','type=bind,source='+directory+',target=/var/lib/leafseamer',...extraMounts,
       '--entrypoint','/usr/local/bin/node',images[role],...args);
   }
+  function initializeCurrent(role,data_dir){
+    const command=[file('../dist/linux-compose-admin.mjs'),'init-'+role+'-storage','--data-dir',data_dir,
+      '--image',images[role],...(socketPath?['--docker-socket',socketPath]:[]),...(pidFile?['--docker-pid-file',pidFile]:[])];
+    function rejected(args,reason){
+      const result=spawnSync(process.execPath,args,{encoding:'utf8'});
+      assert.equal(result.status,1);
+      assert.equal(JSON.parse(result.stderr.trim().split('\n').at(-1)).error,reason);
+    }
+    const mutable=[...command];
+    mutable[mutable.indexOf('--image')+1]='fixture:latest';
+    rejected(mutable,'compose_storage_image');
+    fs.chmodSync(data_dir,0o755);
+    rejected(command,'compose_storage_directory');
+    fs.chmodSync(data_dir,0o700);
+    assert.deepEqual(fs.readdirSync(data_dir),[]);
+    const identity=JSON.parse(run(process.execPath,command,130000));
+    assert.equal(identity.image,images[role]);
+    assert.equal(identity.uid,uid);
+    assert.equal(identity.gid,gid);
+    assert.equal(identity.data_dir,data_dir);
+    assert.ok(Number(identity.schema_revision)>=(role==='seamer'?58:116));
+    const fileName=path.join(data_dir,role+'.sqlite');
+    const original=hash(fs.readFileSync(fileName));
+    rejected(command,'compose_storage_directory_not_empty');
+    assert.equal(hash(fs.readFileSync(fileName)),original);
+    if(role==='controller'){
+      const status=[...command];
+      status[1]='controller-storage-status';
+      const recovered=JSON.parse(run(process.execPath,status));
+      assert.deepEqual(recovered,identity);
+      const stage=fs.mkdtempSync(path.join(data_dir,'.controller-init-'));
+      owned(stage);
+      const alias=path.join(stage,'controller.sqlite');
+      fs.linkSync(fileName,alias);
+      try{assert.deepEqual(JSON.parse(run(process.execPath,status)),identity);}finally{fs.unlinkSync(alias);fs.rmdirSync(stage);}
+      const outside=path.join(root,'other-controller.sqlite');
+      fs.linkSync(fileName,outside);
+      try{rejected(status,'compose_storage_receipt');}finally{fs.unlinkSync(outside);}
+      const db=new DatabaseSync(fileName,{readOnly:true});
+      try{assert.equal(db.prepare('SELECT count(*) AS total FROM service_boot').get().total,0);}finally{db.close();}
+      return recovered;
+    }
+    return identity;
+  }
   function setupService(role,number){
     const data_dir=path.join(root,role);
     fs.mkdirSync(data_dir,{mode:0o700});owned(data_dir);
@@ -163,9 +207,10 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       const manifest=bootstrap(role,data_dir,[],['-e',
         "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync('/opt/leafseamer/dist/build-manifest.json')).digest('hex'))"]);
       assert.equal(manifest,hash(fs.readFileSync(path.join(dist,'build-manifest.json'))));
-      identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
-      const revision=pairedReference?'113':referenceExecutable?'109':'current';
-      bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',revision]);
+      if(pairedReference||referenceExecutable){
+        identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
+        bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',pairedReference?'113':'109']);
+      }else identity=initializeCurrent(role,data_dir);
       const result=spawnSync('/usr/bin/python3',['-I',enrollmentDriver,'--existing-database',path.dirname(dist),process.execPath,data_dir],
         {input:JSON.stringify(login),encoding:'utf8',timeout:45000});
       assert.equal(result.status,0,result.stderr||result.error?.message);
@@ -179,30 +224,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       enrollment=JSON.parse(seed);
       identity=enrollment.identity;
     }else if(enrollmentDriver&&!pairedReference&&!referenceExecutable){
-      const command=[file('../dist/linux-compose-admin.mjs'),'init-seamer-storage','--data-dir',data_dir,
-        '--image',images.seamer,...(socketPath?['--docker-socket',socketPath]:[]),...(pidFile?['--docker-pid-file',pidFile]:[])];
-      function rejected(args,reason){
-        const result=spawnSync(process.execPath,args,{encoding:'utf8'});
-        assert.equal(result.status,1);
-        assert.equal(JSON.parse(result.stderr.trim().split('\n').at(-1)).error,reason);
-      }
-      const mutable=[...command];
-      mutable[mutable.indexOf('--image')+1]='fixture:latest';
-      rejected(mutable,'compose_storage_image');
-      fs.chmodSync(data_dir,0o755);
-      rejected(command,'compose_storage_directory');
-      fs.chmodSync(data_dir,0o700);
-      assert.deepEqual(fs.readdirSync(data_dir),[]);
-      identity=JSON.parse(run(process.execPath,command,130000));
-      assert.equal(identity.image,images.seamer);
-      assert.equal(identity.uid,uid);
-      assert.equal(identity.gid,gid);
-      assert.equal(identity.data_dir,data_dir);
-      assert.ok(Number(identity.schema_revision)>=58);
-      const fileName=path.join(data_dir,'seamer.sqlite');
-      const original=hash(fs.readFileSync(fileName));
-      rejected(command,'compose_storage_directory_not_empty');
-      assert.equal(hash(fs.readFileSync(fileName)),original);
+      identity=initializeCurrent(role,data_dir);
     }else{
       identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
       const revision=reconcileScheduledWrite||scheduledReferenceWithdrawal?'47':pairedReference?'39':'33';

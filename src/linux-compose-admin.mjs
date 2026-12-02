@@ -6,16 +6,18 @@ import path from 'node:path';
 import net from 'node:net';
 import {once} from 'node:events';
 import {openInstallationStore} from './installation-store.mjs';
-import {initializeComposeSeamerStorage,openLinuxComposeHost,openLinuxComposeRecoveryRetirementHost} from './linux-compose-host.mjs';
+import {composeServiceStorage,openLinuxComposeHost,openLinuxComposeRecoveryRetirementHost} from './linux-compose-host.mjs';
 import {requireValue as need} from './import-input.mjs';
 
 const usage=`Usage:
   leafseamer-compose init-seamer-storage --data-dir DIR --image DIGEST
+  leafseamer-compose init-controller-storage --data-dir DIR --image DIGEST
+  leafseamer-compose controller-storage-status --data-dir DIR --image DIGEST
   leafseamer-compose status --installation DIR
   leafseamer-compose run --installation DIR --plan FILE --generation DIR --controller-dist DIR
   leafseamer-compose retire --installation DIR --plan FILE --generation DIR
     [--selection-digest SHA256 --runtime-generation UUID]
-Init-seamer-storage, run and retire accept --docker-socket FILE and --docker-pid-file FILE.
+Storage commands, run and retire accept --docker-socket FILE and --docker-pid-file FILE.
 `;
 const emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 function view(record){
@@ -139,8 +141,9 @@ async function main(args){
   if(args.length===1&&args[0]==='--help'){process.stdout.write(usage);return 0;}
   const [action,...options]=args;
   need(process.platform==='linux'&&process.geteuid()===0,'compose_admin_platform');
-  need(['init-seamer-storage','status','run','retire'].includes(action),'compose_admin_arguments');
-  const keys=action==='init-seamer-storage'?['data-dir','image','docker-socket','docker-pid-file']:
+  const storage=['init-seamer-storage','init-controller-storage','controller-storage-status'].includes(action);
+  need(storage||['status','run','retire'].includes(action),'compose_admin_arguments');
+  const keys=storage?['data-dir','image','docker-socket','docker-pid-file']:
     action==='status'?['installation']:['installation','plan','generation','docker-socket','docker-pid-file',
     ...(action==='run'?['controller-dist']:['selection-digest','runtime-generation'])];
   let parsed;
@@ -155,8 +158,10 @@ async function main(args){
     Object.entries(values).every(([name,value])=>['image','selection-digest','runtime-generation'].includes(name)||value?.startsWith('/'))&&
     (selectionDigest===undefined)===(runtimeGenerationId===undefined),
     'compose_admin_arguments');
-  if(action==='init-seamer-storage'){
-    emit(initializeComposeSeamerStorage({dataDirectory:values['data-dir'],image:values.image,
+  if(storage){
+    const role=action==='init-seamer-storage'?'seamer':'controller';
+    const command=action==='controller-storage-status'?'storage-status':'init-storage';
+    emit(composeServiceStorage(role,command,{dataDirectory:values['data-dir'],image:values.image,
       socketPath:values['docker-socket'],pidFile:values['docker-pid-file']}));
     return 0;
   }

@@ -103,7 +103,14 @@ leafseamer-compose init-seamer-storage --data-dir /srv/leafseamer/seamer --image
 
 命令使用该镜像的 `init-storage --to-revision current`，在断网容器中创建当前版本数据库。把回执中的 `image`、`uid`、`gid`、`data_dir`、`service_id` 和 `database_instance_id` 用于计划的 `seamer` 部分。`schema_revision` 供核对。再次指定非空目录会返回 `compose_storage_directory_not_empty`。若运行中断或返回 `compose_storage_result_unknown`，请保留目录，以同一镜像、账号和目录运行 Seamer 的 `identity-status` 查回身份。已有实例的版本升级仍使用停机迁移流程。
 
-首次配对部署时，先以计划中的 Controller UID/GID 初始化并显式迁移专用数据目录。服务保持停止，在受保护的 Linux 宿主上使用与镜像内 Controller 构建清单一致的本机安装包。以本机管理员身份在终端运行下面的命令，将路径替换为实际安装路径和计划中的 `controller.data_dir`。
+Controller 采用相同的专用空目录、账号权限和镜像摘要要求。使用支持 `init-storage --to-revision current` 的 Controller 镜像，按以下命令创建当前版本的库，并查回用于计划的身份。若创建回执丢失，停机执行第二条命令即可核对已发布的库。
+
+```sh
+leafseamer-compose init-controller-storage --data-dir /srv/leafseamer/controller --image "$CONTROLLER_IMAGE"
+leafseamer-compose controller-storage-status --data-dir /srv/leafseamer/controller --image "$CONTROLLER_IMAGE"
+```
+
+首次配对部署时，保持 Controller 停止，在受保护的 Linux 宿主上使用与镜像内 Controller 构建清单一致的本机安装包。以本机管理员身份在终端运行下面的命令，将路径替换为实际安装路径和计划中的 `controller.data_dir`。
 
 ```sh
 python3 -I /opt/leafseamer/controller/tools/enroll_admin.py --node /opt/leafseamer/node --data-dir /srv/leafseamer/controller --mode suite_issuer

@@ -10,7 +10,8 @@ import {verifySnapshotMigration} from './snapshot-migration.mjs';
 const snapshotMigration=process.env.LEAFSEAMER_SNAPSHOT_MIGRATION_TEST==='1';
 import {verifyChannelMigration} from './event-channel-migration.mjs';
 const channelMigration=process.env.LEAFSEAMER_EVENT_CHANNEL_MIGRATION_TEST==='1';
-const exerciseRecoveryReconciliation=process.env.LEAFSEAMER_SIMULATOR_RECOVERY_RECONCILIATION_TEST==='1';
+const exerciseRecoveryExecute=process.env.LEAFSEAMER_SIMULATOR_RECOVERY_EXECUTE_TEST==='1';
+const exerciseRecoveryReconciliation=exerciseRecoveryExecute||process.env.LEAFSEAMER_SIMULATOR_RECOVERY_RECONCILIATION_TEST==='1';
 const exerciseScheduledWithdrawal=process.env.LEAFSEAMER_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL_TEST==='1';
 const exerciseScheduledDispatch=exerciseScheduledWithdrawal||process.env.LEAFSEAMER_SIMULATOR_SCHEDULED_DISPATCH_TEST==='1';
 const exerciseScheduledAdmission=exerciseScheduledDispatch||process.env.LEAFSEAMER_SIMULATOR_SCHEDULED_ADMISSION_TEST==='1';
@@ -737,7 +738,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
    first_enrollment:firstEnrollment,publication_gui:publicationGui,arm_target:armChain?runtimeInput.devices[1]:null,
    target_gate_only:targetGateOnly,verify_armed_target_ready:armedTargetReady,verify_armed_target_dispatch:armedTargetDispatch,focused_dispatch:focusedDispatch,scheduled_admission:scheduledAdmission,
    scheduled_dispatch:scheduledAdmission&&exerciseScheduledDispatch,scheduled_reference_withdrawal:scheduledAdmission&&exerciseScheduledWithdrawal,
-   recovery_reconciliation:recoveryReconciliation};}
+   recovery_reconciliation:recoveryReconciliation,recovery_execute:recoveryReconciliation&&exerciseRecoveryExecute};}
   let runFence=null;
   if(mode===retirementSchemaExecution||mode===preparationSchemaExecution&&!preserveExecutionHistory){
     const {adoptRunGenerationDenial}=await load('run-generation-denial.mjs');
@@ -1015,7 +1016,10 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
         assert.equal(command.run_binding.grant_id,proof.grant_ref.object_id);
         if(recoveryReconciliation){
           assert.equal(proof.protection.state,'verified');
-          assert.equal(proof.resource.status,'released');
+          if(exerciseRecoveryExecute){
+            assert.equal(proof.original_resource_state,'not_submitted');
+            assert.deepEqual(proof.write_sequences,['0','1']);
+          }else assert.equal(proof.resource.status,'released');
           const preparations=db.prepare('SELECT request_jcs FROM run_preparation').pluck().all().map(JSON.parse);
           assert.equal(preparations.length,2);
           const recovery=preparations.find(value=>value.mode==='recovery');
@@ -1026,7 +1030,8 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
         }
       }
       if(armedTargetReady){
-        const [grant]=db.prepare('SELECT body_jcs FROM run_preparation_grant').pluck().all().map(JSON.parse);
+        const grant=JSON.parse(db.prepare(`SELECT g.body_jcs FROM run_preparation_grant g JOIN run_preparation p USING(preparation_id)
+          WHERE json_extract(p.request_jcs,'$.mode')='arm'`).pluck().get());
         assert.equal(grant.state,'active');assert.deepEqual(grant.device_actions.map(action=>action.device_id),[automationPeer.arm_target]);
         assert.equal(grant.arm_generation,'1');
       }

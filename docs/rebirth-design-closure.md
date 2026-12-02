@@ -1191,6 +1191,8 @@ Linux Compose 联调已核对同一场次的定时受理、有效 Guard 回执�
 
 **Linux 已能从现场登记生成事件年龄策略文件。** Seamer 按操作员选定的事件批准逐项重读配对 Controller 的登记和设备目录，生成绑定当前 Seamer 实例的规范文件和 SHA-256。隔离 Compose 使用真实配对服务和固定内存模拟器，核对导出文件中的登记摘要、捕获语义及年龄上限，验证错修订摘要返回 HTTP 409、重复来源返回 HTTP 422，并从两端 SQLite 核对首次接收与发布结果。本轮运行沿用原安装策略。选择新策略后布防并由事件触发首次动作的验收仍开放。[本机事件绑定](https://github.com/LeafSeamer/leafseamer#readme) · [模拟器发布用例](../test/fixtures/linux-compose-simulator-publication.mjs)
 
+**Linux 已验收布防后缺少年龄策略的事件处置。** 隔离 Compose 中，Seamer 收到布防完成回执后，人员向来源模拟器写入第三个值。Controller 保存并交付该事件，Seamer 保存可信接收年龄和原因 `event_age_policy_unconfigured` 的保护决定。运行游标推进，生命周期修订与暂停锁存保持原值，两端 SQLite 均未产生该事件的自动执行或命令裁决。安装经审阅的年龄策略后，仍须验收事件触发的首次自动动作及其结算。[配对布防与事件核对](../test/fixtures/linux-compose-first-pairing.mjs) · [持久记录核对](../test/fixtures/linux-compose-simulator-subscription.mjs)
+
 **工作台可从空白草稿创建规则和状态机。** 操作员填写当前 Seamer 范围内的策略引用和事件绑定标识，将起始程序填入文档，再显式保存。真实 Edge 经配对双服务 HTTPS 创建两类草稿，按定义标识重新查询后，程序、策略引用和选择均与保存内容一致。已保存程序的类型切换和完整语义诊断待完成。[工作台使用说明](https://github.com/LeafSeamer/leafseamer-gui#readme)
 
 **规则与状态机草稿已支持双向切换。** 操作员在本地预览目标程序，可保留兼容步骤或明确清除原步骤。多转换状态机须选定一个转换。Edge 经双服务 HTTPS 验证了预览取消、原文改变后拒绝采用旧预览、显式保存及按定义标识读回。仅内容修订增加，原策略、绑定选择和元数据保持一致。最近三轮已取得 Linux 首次接收年龄的跨服务证据，并关闭工作台两种程序的新建和切换缺口。Linux 布防后触发、恢复后执行新动作、工作台完整语义诊断及实物设备验收仍待完成。[工作台使用说明](https://github.com/LeafSeamer/leafseamer-gui#readme)

@@ -64,17 +64,20 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     assert.equal(replay.status,200,replay.data);
     assert.deepEqual(JSON.parse(replay.data).result,linked);
     await afterWrite?.();
+    if(simulator.postArmWrite)await waitFor(()=>publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
+      JOIN service_subscription_delivery_ack a USING(subscription_id,cursor)
+      WHERE d.subscription_id=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`).get(linked.subscription_id));
     fs.writeFileSync(simulator.finish,'');
     const result=await waitFor(()=>readSimulatorFile(simulator,'result'));
     assert.deepEqual(result.simulatorEvent.incremental.event,event);
     assert.match(fs.readFileSync(simulator.groupFile+'/cgroup.events','utf8'),/^populated 0$/m);
     assert.equal(publisher.prepare('SELECT count(*) AS n FROM command_settlement').get().n,expectedSettlements);
-    return {linked,event,sourceKey:baseline.baseline.origin.source_key};
+    return {linked,event,sourceKey:baseline.baseline.origin.source_key,...(simulator.postArmWrite&&{postArm:result.simulatorEvent.postArm})};
   }finally{publisher.close();}
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,scheduledDispatch=false,trustedEventTime=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,digest,scheduledDispatch=false,trustedEventTime=false}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -112,6 +115,29 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     .get(linked.subscription_id,consumed.cursor);
   assert.equal(acknowledged.body_digest,consumed.body_digest);
   assert.equal(acknowledged.connection_generation,consumed.connection_generation);
-  assert.equal(receiver.prepare('SELECT count(*) AS n FROM subscription_reconcile_inbox WHERE event_id IS NOT NULL').get().n,1);
+  if(postArm){
+    const {origin,origin_digest}=postArm.event;
+    assert.deepEqual(origin.source_key,sourceKey);
+    assert.equal(origin_digest,digest(origin));
+    assert.deepEqual(origin.payload.value,{value:29,write_sequence:'3'});
+    const inbox=receiver.prepare('SELECT * FROM subscription_reconcile_inbox WHERE apply_id=? AND event_id=?').get(linked.apply_id,origin.event_id);
+    assert.deepEqual(JSON.parse(inbox.body_jcs).payload,postArm.event);
+    const observation=JSON.parse(inbox.observation_jcs);
+    assert.equal(observation.age_basis,'trusted_utc');
+    const saved=receiver.prepare('SELECT body_jcs,body_digest FROM automation_trigger_decision WHERE ingest_epoch=? AND receive_sequence=?')
+      .all(inbox.ingest_epoch,inbox.receive_sequence);
+    assert.equal(saved.length,1);
+    const decision=JSON.parse(saved[0].body_jcs);
+    assert.equal(saved[0].body_digest,digest(decision));
+    assert.equal(decision.arm_generation,'1');
+    assert.equal(decision.disposition,'protected');
+    assert.equal(decision.reason,'event_age_policy_unconfigured');
+    assert.equal(decision.run_revision_before,decision.run_revision_after);
+    assert.deepEqual(decision.pause_latches??[],[]);
+    assert.equal(decision.execution_id,null);
+    assert.equal(receiver.prepare('SELECT count(*) AS n FROM automation_execution').get().n,0);
+    assert.equal(publisher.prepare('SELECT count(*) AS n FROM automation_command_adjudication').get().n,0);
+  }
+  assert.equal(receiver.prepare('SELECT count(*) AS n FROM subscription_reconcile_inbox WHERE event_id IS NOT NULL').get().n,postArm?2:1);
   assert.deepEqual(receiver.prepare('PRAGMA foreign_key_check').all(),[]);
 }

@@ -396,6 +396,19 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
             }
           }
           armedSimulator={reserved,completed};
+          if(generation.simulator.postArmWrite){
+            fs.writeFileSync(generation.simulator.postArmWrite,'',{flag:'wx'});
+            const observed=await waitFor(async()=>{
+              readSimulatorFile(generation.simulator,'result');
+              const run=await readRun();
+              return run.last_receive_seq==='2'&&run;
+            },18000,'布防后的来源事件未出现');
+            assert.equal(observed.lifecycle,'armed');
+            assert.equal(observed.revision,armed.revision);
+            assert.deepEqual(observed.pause_latches,armed.pause_latches);
+            assert.equal(observed.active_execution_id,null);
+            assert.equal(observed.dispatch_eligible,false);
+          }
           armPreflights=[pending,{preflight_ref:operation.preflight_ref}];
         };
       }:null;
@@ -405,7 +418,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       }:null;
       simulatorSubscription=await verifyComposeSimulatorSubscription({plan,simulator:generation.simulator,baseline,pairing:activated,
         admin:(operation,request)=>admin(generation,operation,request),localRequest,waitFor,digest,beforeWrite,afterWrite,
-        expectedSettlements:scheduledDispatch&&!generation.withdrawSeamerReference&&!generation.scheduledReferenceWithdrawal?3:2});
+        expectedSettlements:generation.simulator.postArmWrite||scheduledDispatch&&!generation.withdrawSeamerReference&&!generation.scheduledReferenceWithdrawal?3:2});
     }else if(verifySourceSubscription){
       const route='/auth/local-source-subscriptions/v1',reference=entity_kind=>({authority_service_id:controller.service_id,
         database_instance_id:controller.database_instance_id,entity_kind,entity_id:id(),entity_epoch:id(),revision:'1',content_digest:'a'.repeat(64)});
@@ -513,7 +526,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.deepEqual(saved.sort(),[originalDraft.definition_id,secondDraft.definition_id].sort());
       assert.equal(store.prepare('SELECT count(*) AS n FROM definition_identity').get().n,2+Number(!!browserDraft)+(verifyPublication?3:0));
     }
-    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,scheduledDispatch,trustedEventTime});
+    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,digest,scheduledDispatch,trustedEventTime});
     if(scheduledDispatch){
       if(generation.withdrawSeamerReference)verifyDurableSimulatorScheduleStop(store,issuer,stoppedSchedule,digest);
       else if(generation.scheduledReferenceWithdrawal)verifyDurableSimulatorDispatchWithdrawal(store,issuer,scheduledSimulator,digest);

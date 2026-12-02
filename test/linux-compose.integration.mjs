@@ -1156,6 +1156,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
           runApproval:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RUN_APPROVAL==='1',
           armPreflight:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_PREFLIGHT==='1',
           armCompletion:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1',scheduledDispatch,trustedEventTime,scheduledReferenceWithdrawal,reconcileScheduledWrite};
+        if(trustedEventTime&&paired.armCompletion&&!scheduledDispatch)paired.postArmWrite=fileFor('simulator-armed-write');
         const start=fileFor('worker-start'),result=fileFor('worker-result.json');
         fs.writeFileSync(path.join(controller.data_dir,'worker-test.json'),clockValues.canonical({
           policy:pairPlan.bootstrap.controller,launchId,containment,channelDirectory:'/run/leafseamer-worker',data,start,result,intakeRef,paired
@@ -1163,7 +1164,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         owned(path.join(controller.data_dir,'worker-test.json'));
         const hostFile=file=>path.join(controller.data_dir,path.basename(file));
         simulatorFiles={start:hostFile(start),result:hostFile(result),ready:hostFile(paired.ready),
-          proceed:hostFile(paired.proceed),finish:hostFile(paired.finish),groupFile};
+          proceed:hostFile(paired.proceed),finish:hostFile(paired.finish),groupFile,...(paired.postArmWrite&&{postArmWrite:hostFile(paired.postArmWrite)})};
       }
       await managedHost?.close();
       managedHost=null;
@@ -1240,6 +1241,8 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     if(scheduledReferenceWithdrawal)t.diagnostic('Linux 定时派发写前停发，已核对恢复预留被拒、原执行仍暂停及两端持久结果');
     if(scheduleClockLoss)t.diagnostic('Seamer 授时失效后原场次持久停发，恢复审批文件后未补发');
     if(trustedEventTime)t.diagnostic('已核对模拟器来源时间、接收端参考原件和首次接收年龄区间');
+    if(trustedEventTime&&!scheduledDispatch&&process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1')
+      t.diagnostic('布防后收到可信时间事件，未配置年龄策略时记录保护决定、保持布防且没有自动命令');
     if(pairedSimulator)t.diagnostic('同代模拟器来源原件、Seamer 摄取和 Controller 确认已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_PUBLICATION==='1')t.diagnostic('模拟器定义发布、审批原件和未布防运行已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RUN_APPROVAL==='1')t.diagnostic('模拟器运行的人类审批、Controller 认可和布防前置观察已核对');

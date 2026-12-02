@@ -251,6 +251,8 @@ NTS 采集先以当前独立认证区间校验证书，再对获准的 UDP 端�
 
 在受监督的双服务首次配对用例上设置 `LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART=1` 可验证正常停机后重启。联调沿用原业务库和配对配置，在新的运行代签发定向令牌并读回原草稿。处于原有效期内的旧启动写上下文应被拒绝，新上下文可保存另一份草稿。两代退役后，临时库中应只有一份配对完成记录和两代各自成功保存的草稿。
 
+用例通过 `docker info` 读取实际 cgroup 驱动，支持 `systemd` 和 `cgroupfs`。为上述重启用例设置 `LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER`，值为客体内参考时间提供器的可执行文件绝对路径，可同时验证 NTS 采样恢复。两代中的 Controller 和 Seamer 均须取得本代参考时间锚点。退役时会按提供器准入回执核对业务库锚点、进程 PID、控制组身份和空组状态。
+
 首次配对联调可附带浏览器验收。为现有联调环境设置 `LEAFSEAMER_TEST_COMPOSE_BROWSER`、`LEAFSEAMER_TEST_COMPOSE_PLAYWRIGHT` 和 `LEAFSEAMER_TEST_COMPOSE_SCREENSHOTS`，分别提供 Chromium 可执行文件、Playwright 模块和截图输出目录的绝对路径。浏览器从同一 Nginx 管理源登录、续期并创建草稿。测试在浏览器端丢弃已提交的成功响应，重载后查回原草稿并核对 SQLite 中仅有一条定义。[Compose 浏览器验收](test/fixtures/linux-compose-browser.mjs)
 
 需要发布策略时，在 Seamer 的 `profile.json` 中设置 `publication_policy.approval_file` 和 `approval_sha256`。审批文件为 `/etc/leafseamer/pairing/` 下独立的 JSON 文件，其相同摘要必须列在 `pairing.seamer.files` 中。生成 Compose 配置前，宿主核对发布批准文件（`/1` 或 `/2`）的规范 JSON 字节，以及 `policy_ref.scope` 中的服务和数据库实例标识。出现 `compose_publication_policy` 时，应核对选用的文件是否为当前 Seamer 导出的或为该实例准备的发布批准，并保留批准原件的字节。Compose 单独只读挂载审批文件。Seamer 核对当前库身份、策略引用、认证时钟期限和审批原件，并在编译前核对绑定批准。运行中撤下或改写审批会锁存撤下状态。联调可设置 `LEAFSEAMER_TEST_COMPOSE_PUBLICATION=1` 验证拒绝路径。

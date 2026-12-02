@@ -106,7 +106,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       if(created)compose('down','--timeout','8');
     }
     finally{
-      for(const group of groups)if(fs.existsSync(group))fs.rmdirSync(group);
+      for(const group of groups){
+        if(!fs.existsSync(group))continue;
+        if(group.endsWith('.slice'))run('/usr/bin/systemctl',['stop',path.basename(group)]);
+        else fs.rmdirSync(group);
+      }
       assert.equal(path.dirname(root),os.tmpdir());fs.rmSync(root,{recursive:true,force:true});
     }
   });
@@ -125,13 +129,14 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const trustedEventTime=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_EVENT_TIME==='1';
   const interruptPostArmAck=process.env.LEAFSEAMER_TEST_COMPOSE_POST_ARM_ACK_LOSS==='1';
   assert.ok(!interruptPostArmAck||trustedEventTime&&!scheduledDispatch&&process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1');
-  const pairedReference=scheduledDispatch||trustedEventTime;
+  const referenceImage=process.env.LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER;
+  const restartPairing=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART==='1';
+  const pairedReference=scheduledDispatch||trustedEventTime||(restartPairing&&!!referenceImage);
   const scheduleClockLoss=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_CLOCK_LOSS==='1';
   const scheduledReferenceWithdrawal=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL==='1';
   const reconcileScheduledWrite=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RECOVERY_RECONCILIATION==='1';
   const scheduleVariants=[scheduleClockLoss,scheduledReferenceWithdrawal,reconcileScheduledWrite].filter(Boolean).length;
   assert.ok(scheduleVariants===0||scheduleVariants===1&&scheduledDispatch);
-  const referenceImage=process.env.LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER;
   const referenceExecutable=pairedReference?undefined:referenceImage,legacyReference={};
   const enrollmentDriver=process.env.LEAFSEAMER_TEST_COMPOSE_ENROLL_DRIVER;
   if(enrollmentDriver){
@@ -207,7 +212,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       const manifest=bootstrap(role,data_dir,[],['-e',
         "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync('/opt/leafseamer/dist/build-manifest.json')).digest('hex'))"]);
       assert.equal(manifest,hash(fs.readFileSync(path.join(dist,'build-manifest.json'))));
-      if(pairedReference||referenceExecutable){
+      if(!restartPairing&&(pairedReference||referenceExecutable)){
         identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
         bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',pairedReference?'113':'109']);
       }else identity=initializeCurrent(role,data_dir);
@@ -223,7 +228,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         '--mount','type=bind,source='+config+',target=/tmp/config.json,readonly'],['/tmp/seed.mjs','/tmp/config.json']);
       enrollment=JSON.parse(seed);
       identity=enrollment.identity;
-    }else if(enrollmentDriver&&!pairedReference&&!referenceExecutable){
+    }else if(enrollmentDriver&&(restartPairing||!pairedReference&&!referenceExecutable)){
       identity=initializeCurrent(role,data_dir);
     }else{
       identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
@@ -257,6 +262,8 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       base_url:origin+'/services/'+seamer.service_id,service_label:'Seamer'}};
   assert.equal(Boolean(socketPath),Boolean(pidFile));
   const manage=Boolean(socketPath),generationId=crypto.randomUUID();
+  const driver=manage?docker('info','--format','{{.CgroupDriver}}').trim():null;
+  if(manage)assert.ok(['cgroupfs','systemd'].includes(driver),'unsupported Docker cgroup driver');
   const supervised=process.env.LEAFSEAMER_TEST_COMPOSE_BOOTSTRAP==='1';
   const workerControl=process.env.LEAFSEAMER_TEST_COMPOSE_WORKER_CONTROL==='1';
   assert.ok(!supervised||manage);
@@ -264,7 +271,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   if(manage)assert.equal(process.env.DOCKER_HOST,'unix://'+socketPath);
   const plan={format:'leafseamer.linux-compose-protected/1',subnet:range+'.0/29',management,controller,seamer,
     nginx:{image:images.nginx,uid,gid,address:range+'.4'},gui:originalGui,
-    ...(manage&&{cgroup:{driver:'cgroupfs',generation_id:generationId,namespace:'private'}}),...(workerControl&&{worker_control:true})};
+    ...(manage&&{cgroup:{driver,generation_id:generationId,namespace:'private'}}),...(workerControl&&{worker_control:true})};
   const inputPlan=path.join(root,'gui-input-plan.json');
   fs.writeFileSync(inputPlan,JSON.stringify(plan),{mode:0o600});
   plan.gui=JSON.parse(run(process.execPath,[file('../dist/linux-compose-admin.mjs'),'prepare-gui',
@@ -352,15 +359,14 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       return [role,{directory,approval_sha256:'sha256:'+hash(approval)}];
     }));
   }
+  const pairingTest=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING==='1';
   const pairingReference=pairedReference?plan.reference_providers:null;
   if(pairingReference)delete plan.reference_providers;
-  const pairingTest=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING==='1';
-  const restartPairing=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART==='1';
   const pairedSimulator=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRED_SIMULATOR==='1';
   assert.ok(!pairingTest||chronyFile);
   assert.ok(!restartPairing||pairingTest&&!pairedSimulator);
   assert.ok(!pairedSimulator||pairingTest&&workerControl&&process.env.LEAFSEAMER_COMPOSE_WORKER_FIXTURE_IMAGE);
-  assert.ok(!pairedReference||pairedSimulator);
+  assert.ok(!(scheduledDispatch||trustedEventTime)||pairedSimulator);
   assert.ok(!process.env.LEAFSEAMER_TEST_COMPOSE_BROWSER||pairingTest);
   assert.ok(process.env.LEAFSEAMER_TEST_COMPOSE_PUBLICATION!=='1'||pairingTest);
   const clocks={};
@@ -415,7 +421,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     [{...plan,seamer:{...seamer,ca_file:aliasOfKey}},'compose_tls_scope'],
     [{...plan,seamer:{...seamer,database_instance_id:controller.database_instance_id}},'compose_identity'],
     [{...plan,cgroup:{driver:'auto',generation_id:crypto.randomUUID(),namespace:'private'}},'cgroup_scope'],
-    [{...plan,cgroup:{driver:'cgroupfs',generation_id:generationId,namespace:'host'}},workerControl?'compose_worker_control':referenceExecutable?'compose_reference_providers':'compose_cgroup'],
+    [{...plan,cgroup:{driver:driver??'cgroupfs',generation_id:generationId,namespace:'host'}},workerControl?'compose_worker_control':referenceExecutable?'compose_reference_providers':'compose_cgroup'],
     ...(referenceExecutable?[[{...plan,reference_providers:{...plan.reference_providers,controller:{uid,gid}}},'compose_reference_providers']]:[]),
     ...(workerControl?[ [{...plan,worker_control:false},'compose_worker_control'] ]:[]),
     ...(chronyFile?[
@@ -455,15 +461,12 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const hostOptions={installationDirectory,planFile:planPath,generationDirectory:output,socketPath,pidFile,source};
   let openLinuxComposeHost,installation;
   const prepareParents=async (id,withReference=referenceExecutable&&id===generationId,create=true)=>{
-    const {linuxContainerCgroup}=await import('../dist/linux-cgroup-retirement.mjs');
+    const {linuxContainerCgroup,linuxReferenceCgroupPaths,prepareLinuxComposeCgroup,readLinuxCgroupHost}=await import('../dist/linux-cgroup-retirement.mjs');
     for(const role of ['controller','seamer']){
-      const group='/sys/fs/cgroup'+linuxContainerCgroup({driver:'cgroupfs',generationId:id,role}).groupPath;
-      if(create)fs.mkdirSync(group);
-      groups.push(group);
-      if(withReference){
-        if(create)fs.mkdirSync(group+'/reference');
-        groups.unshift(group+'/reference');
-      }
+      const scope={driver,generationId:id,role};
+      groups.push('/sys/fs/cgroup'+linuxContainerCgroup(scope).groupPath);
+      if(withReference)groups.unshift('/sys/fs/cgroup'+linuxReferenceCgroupPaths(scope)[0]);
+      if(create)prepareLinuxComposeCgroup({...scope,withReference,host:readLinuxCgroupHost()});
     }
   };
   const projectFor=(id,hostId=installation.host_installation_id)=>'leafseamer-'+hostId.replaceAll('-','')+'-'+id.replaceAll('-','');
@@ -542,7 +545,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     const {core_containment,containers,daemon}=started.detail.runtime_binding;
     for(const role of ['controller','seamer']){
       const saved=core_containment[role],{leader}=started.detail.members[role];
-      const request={driver:'cgroupfs',generationId,role,host:daemon.host,leader,containerId:containers[role],uid,gid};
+      const request={driver,generationId,role,host:daemon.host,leader,containerId:containers[role],uid,gid};
       assert.deepEqual(saved,observeLinuxComposeCore(request));
       const identity=location=>{const {dev,ino}=fs.statSync(location,{bigint:true});return {device:String(dev),inode:String(ino)};};
       assert.deepEqual(saved.group,identity('/sys/fs/cgroup'+leader.group_path));
@@ -886,7 +889,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         const history=db.prepare('SELECT DISTINCT health_digest FROM authentication_clock_acquisition WHERE service_boot_id=? AND clock_domain_id=?').all(...args);
         assert.ok(history.length>=2,role+' did not persist a renewal');
         const faults=db.prepare('SELECT count(*) AS count FROM authentication_clock_fault WHERE service_boot_id=? AND clock_domain_id=?').get(...args);
-        assert.equal(faults.count,!pairedReference&&role==='controller'?1:0);
+        assert.equal(faults.count,!pairedReference&&role==='controller'?1:0,role+' authentication clock faults');
       }
     }finally{db.close();}
   }
@@ -998,7 +1001,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   }else if(manage){
     const nextId=crypto.randomUUID(),nextDirectory=path.join(root,'next');
     const {bootstrap:_policy,clock_evidence:_clock,worker_control:_workerControl,reference_providers:_reference,...protectedPlan}=plan;
-    fs.writeFileSync(planPath,JSON.stringify({...protectedPlan,cgroup:{driver:'cgroupfs',generation_id:nextId}}));
+    fs.writeFileSync(planPath,JSON.stringify({...protectedPlan,cgroup:{driver,generation_id:nextId}}));
     run(process.execPath,[...generate.slice(0,-1),nextDirectory]);
     await prepareParents(nextId);
     project=projectFor(nextId);
@@ -1049,7 +1052,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     delete workerPlan.clock_evidence;
     fs.writeFileSync(planPath,JSON.stringify(workerPlan));run(process.execPath,[...generate.slice(0,-1),deployment]);
     await prepareParents(generation);
-    const parent=linuxContainerCgroup({driver:'cgroupfs',generationId:generation,role:'controller'}).groupPath;
+    const parent=linuxContainerCgroup({driver,generationId:generation,role:'controller'}).groupPath;
     const group_path=parent+'/worker_'+launchId.replaceAll('-',''),groupFile='/sys/fs/cgroup'+group_path;
     fs.mkdirSync(groupFile);groups.unshift(groupFile);
     const {dev,ino}=fs.statSync(groupFile,{bigint:true}),boot_id=fs.readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
@@ -1220,6 +1223,20 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       assert.equal(duplicate.status,1,duplicate.stderr);
       assert.equal(JSON.parse(duplicate.stderr).error,'installation_in_use');
       assert.deepEqual(adminStatus(),{generation_id:id,phase:'running',revision:2});
+      const referenceMembers=new Map();
+      if(pairingReference){
+        const {readLinuxCgroupHost,readLinuxReferenceGroup}=await import('../dist/linux-cgroup-retirement.mjs');
+        const host=readLinuxCgroupHost();
+        for(const role of ['controller','seamer']){
+          const {group_path,group,populated}=readLinuxReferenceGroup({driver,generationId:id,role,host});
+          assert.equal(populated,true);
+          const pids=fs.readFileSync('/sys/fs/cgroup'+group_path+'/cgroup.procs','utf8').trim().split(/\s+/);
+          assert.equal(pids.length,1);
+          const pid=Number(pids[0]);
+          assert.equal(fs.readlinkSync('/proc/'+pid+'/exe'),pairingReference.image.file);
+          referenceMembers.set(role,{group_path,group,pid});
+        }
+      }
       const entries=Object.entries(members);
       const containers=Object.fromEntries(entries.map(([role,{container_id}])=>[role,container_id]));
       assert.ok(Object.values(containers).every(value=>/^[a-f0-9]{64}$/.test(value)));
@@ -1238,6 +1255,27 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         const retired={generation_id:id,phase:'retired',revision:4};
         assert.deepEqual(adminStatus(),retired);
         assert.deepEqual(JSON.parse(run(process.execPath,adminArguments('retire',generationDirectory))),retired);
+        if(referenceMembers.size){
+          const ledger=new DatabaseSync(path.join(hostOptions.installationDirectory,'linux-deployment.db'),{readOnly:true});
+          try{
+            const rows=ledger.prepare('SELECT l.role,l.body AS launch,a.body AS admission FROM linux_deployment_reference_launch l JOIN linux_deployment_reference_admission a USING(generation_id,role) WHERE l.generation_id=? ORDER BY l.role').all(id);
+            assert.deepEqual(rows.map(row=>row.role),['controller','seamer']);
+            for(const row of rows){
+              const observed=referenceMembers.get(row.role),launch=JSON.parse(row.launch);
+              assert.deepEqual(launch.group,observed.group);
+              assert.equal(launch.group_path,observed.group_path);
+              const admission=JSON.parse(row.admission);
+              assert.equal(admission.process_observation.provider_pid,observed.pid);
+              assert.match(fs.readFileSync('/sys/fs/cgroup'+observed.group_path+'/cgroup.events','utf8'),/^populated 0$/m);
+              const db=new DatabaseSync(path.join(plan[row.role].data_dir,row.role+'.sqlite'),{readOnly:true});
+              try{
+                const anchor=db.prepare(`SELECT a.anchor_id FROM time_provider_reference_anchor a
+                  JOIN time_provider_runtime_binding b USING(service_boot_id) WHERE b.receipt_id=? LIMIT 1`).get(admission.receipt.receipt_id);
+                assert.ok(anchor,row.role+' lacks a reference anchor from this generation');
+              }finally{db.close();}
+            }
+          }finally{ledger.close();}
+        }
         return stopped.phase;
       }};
     }
@@ -1251,7 +1289,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       let simulatorFiles=null;
       if(simulator){
         const {linuxContainerCgroup}=await import('../dist/linux-cgroup-retirement.mjs');
-        const parent=linuxContainerCgroup({driver:'cgroupfs',generationId:id,role:'controller'}).groupPath;
+        const parent=linuxContainerCgroup({driver,generationId:id,role:'controller'}).groupPath;
         const {launchId,intakeRef}=simulator;
         const group_path=parent+'/worker_'+launchId.replaceAll('-',''),groupFile='/sys/fs/cgroup'+group_path;
         fs.mkdirSync(groupFile);groups.unshift(groupFile);
@@ -1310,6 +1348,21 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         waitFor=>interruptSubscriptionReplies(containers.seamer,seamer.address,controller.address,waitFor);
       return {containers,admissions,inbox:path.join(generationDirectory,'first-pairing'),phase:()=>phase,
         simulator:simulatorFiles,scheduledReferenceWithdrawal,refreshAuthenticationClocks,
+        ...(restartPairing&&pairingReference&&{async verifyReferenceAnchors(){
+          // 新代须先证明前代退役并等足轮询间隔，再用自己的时间域取得锚点。
+          const deadline=performance.now()+35000;
+          for(const role of ['controller','seamer']){
+            const database=new DatabaseSync(path.join(plan[role].data_dir,role+'.sqlite'),{readOnly:true});
+            try{
+              const anchor=database.prepare('SELECT 1 FROM time_provider_reference_anchor WHERE service_boot_id=? LIMIT 1');
+              while(!anchor.get(clocks[role].runtime.service_boot_id)){
+                assert.ifError(renewalFailure);
+                assert.ok(performance.now()<deadline,role+' reference anchor did not arrive');
+                await delay(150);
+              }
+            }finally{database.close();}
+          }
+        }}),
         events:role=>docker('logs',containers[role]).split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line)),
         ...(scheduleClockLoss&&{withdrawSeamerReference(){
           const {directory}=pairingReference.capture.seamer;

@@ -295,6 +295,8 @@ DM3候选参数profile含177项：16条r、161条rw；保留旧174个参数地�
 
 ### 1.4 整体完成基线与关键路径
 
+**2026-12-03，阶段 3 已通过 systemd 驱动的 Docker 配对重启验收。** 专用 Q35 客体以 systemd 为 PID 1，Docker 回报 systemd 驱动和 cgroup v2。Controller、Seamer 和 Nginx 运行两代。两端各自从 NTS 来源取得本代参考时间锚点，退役后能按准入回执核对原进程和已空的控制组。重启沿用原配对和数据库，可以读回原草稿，拒绝旧启动代写入并保存新草稿。另一次仅使用 Chrony 认证时钟的双服务重启也已通过。生产宿主的 UTC 误差界与适用型号的现场验收仍待取得。[Compose 集成用例](../test/linux-compose.integration.mjs) · [配对与草稿恢复断言](../test/fixtures/linux-compose-first-pairing.mjs)
+
 **2026-12-03 三轮交付。** Linux 受监督启动已能为 Controller 和 Seamer 准备各自的父组，配置参考时间提供器时也会准备子组。真实 systemd 和 cgroupfs 均已验证提供器进程准入、采集连接和退役。隔离 Linux 客体另以 cgroupfs 驱动启动双服务与 Nginx 并通过配对重启用例。GUI 在原 OBS 设备未选中时可从命令记录查询原切换请求，Edge 与实际 Controller 已验证查无结果后保留原身份。阶段 1 的失联查单和阶段 3 的 Linux 启动各减少了一项人工依赖。部署验收接下来仍需在 systemd 驱动的 Docker 上贯通同一套双服务启动、授时和配对重启，适用设备仍须分别验收。[宿主部署说明](../README.md) · [授时进程验收](../test/linux-reference-provider.integration.mjs) · [GUI 查单交付](https://github.com/LeafSeamer/leafseamer-gui/commit/90dffaca03a145afcc779b5878ca80ef9c207c2e)
 
 本节落实当前整体交付目标：先确定全系统方案，按已确定依赖交付首期完整业务系统。最小闭环仅是中间里程碑，不能替代全部旧功能、双语GUI、数据源、NodeCG兼容或两主部署路径。阶段规则以本节及[readiness 6.1](rebirth-readiness.md#61-全系统设计完成门槛)的六项判据共同解释，未取消任何首期功能。

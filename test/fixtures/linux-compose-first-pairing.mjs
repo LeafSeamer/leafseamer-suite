@@ -489,6 +489,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       }finally{fs.writeFileSync(mountedApproval,approval);}
       await expectBlockedPublication(matching,403);
     }
+    await generation.verifyReferenceAnchors?.();
   }catch(error){pairingFailure=error;throw error;}
   finally{
     try{await generation.stop();}
@@ -500,6 +501,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
   assert.equal(generation.phase(),'retired');
   if(restartPairing){
     const successor=await launch({controller:controllerPairing,seamer:seamerPairing});
+    let successorFailure;
     try{
       assert.equal(fs.existsSync(successor.inbox),false);
       for(const role of ['controller','seamer']){
@@ -525,7 +527,15 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.notEqual(secondDraft.definition_id,originalDraft.definition_id);
       assert.deepEqual(secondDraft.scope,originalDraft.scope);
       assert.equal(successor.events('seamer').some(event=>event.event==='first_pairing_staged'),false);
-    }finally{await successor.stop();}
+      await successor.verifyReferenceAnchors?.();
+    }catch(error){successorFailure=error;throw error;}
+    finally{
+      try{await successor.stop();}
+      catch(error){
+        if(successorFailure)throw new AggregateError([successorFailure,error],'Compose restart and retirement failed');
+        throw error;
+      }
+    }
     assert.equal(successor.phase(),'retired');
   }
   const store=new DatabaseSync(path.join(seamer.data_dir,'seamer.sqlite'),{readOnly:true});

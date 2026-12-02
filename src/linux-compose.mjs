@@ -27,7 +27,7 @@ const need=(condition,code)=>{if(!condition)fail(code);};
 const fields=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===keys;
 const contained=(directory,file)=>file===directory||file.startsWith(directory+'/');
 const id=value=>Number.isSafeInteger(value)&&value>0&&value<4294967295;
-const validImage=value=>typeof value==='string'&&value.length<=255&&
+export const validComposeImage=value=>typeof value==='string'&&value.length<=255&&
   /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$(?![\s\S])/.test(value);
 const port=value=>Number.isInteger(value)&&value>0&&value<=65535;
 
@@ -200,7 +200,7 @@ function bind(source,target,readOnly=true){
   return {type:'bind',source,target,read_only:readOnly,bind:{create_host_path:false}};
 }
 function container(record){
-  need(validImage(record.image)&&id(record.uid)&&id(record.gid),'compose_image_or_user');
+  need(validComposeImage(record.image)&&id(record.uid)&&id(record.gid),'compose_image_or_user');
   return {image:record.image,platform:'linux/amd64',pull_policy:'never',user:record.uid+':'+record.gid,read_only:true,
     cap_drop:['ALL'],security_opt:['no-new-privileges:true'],restart:'no',stop_grace_period:'10s',
     tmpfs:['/tmp:rw,noexec,nosuid,nodev,mode=1777,size=67108864'],logging:{driver:'local'}};

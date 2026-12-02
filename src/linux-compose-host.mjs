@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {canonical,digest,requireValue as need} from './import-input.mjs';
 import {openInstallationStore,requireInstallationStore} from './installation-store.mjs';
 import {readDeploymentFile} from './linux-ingress.mjs';
-import {composePairingLabel,renderLinuxCompose,writeLinuxComposeDeployment,verifyLinuxComposeClockInputs,verifyLinuxComposePairingInputs,verifyLinuxComposeReferenceCapture} from './linux-compose.mjs';
+import {composePairingLabel,renderLinuxCompose,validComposeImage,writeLinuxComposeDeployment,verifyLinuxComposeClockInputs,verifyLinuxComposePairingInputs,verifyLinuxComposeReferenceCapture} from './linux-compose.mjs';
 import {checkLinuxWorkerGroup,observeLinuxComposeCore,readLinuxCgroupHost,readLinuxCgroupLeader,readLinuxCgroupParent,readLinuxReferenceGroup} from './linux-cgroup-retirement.mjs';
 import {openLinuxComposeChannel,openLinuxInstallationChannel,openLinuxReferenceChannel,openLinuxReferenceRetirementChannel} from './linux-compose-channel.mjs';
 import {serveLinuxInstallationRead} from './linux-installation-read.mjs';
@@ -83,6 +83,41 @@ function daemonIdentity(socketPath,pidFile){
   need(socket.dev===after.dev&&socket.ino===after.ino&&equal(leader,readLinuxCgroupLeader(pid))&&
     equal(pidSource,protectedPath(pidFile,stat=>stat.isFile())),'compose_host_daemon_changed');
   return {host:readLinuxCgroupHost(),leader,listener:sockets[0],socket:{device:String(socket.dev),inode:String(socket.ino)}};
+}
+
+export function initializeComposeSeamerStorage({dataDirectory,image,socketPath='/run/docker.sock',pidFile='/run/docker.pid'}){
+  need(process.platform==='linux'&&process.geteuid()===0,'compose_admin_platform');
+  need(validComposeImage(image),'compose_storage_image');
+  for(const file of [dataDirectory,socketPath,pidFile])protectedParents(absolute(file));
+  need(!socketPath.includes(' '),'compose_host_socket');
+  const parent=fs.lstatSync(path.dirname(dataDirectory));
+  need(parent.uid===0&&(parent.mode&0o022)===0,'compose_storage_directory');
+  const directory=fs.lstatSync(dataDirectory,{throwIfNoEntry:false});
+  need(directory?.isDirectory()&&(directory.mode&0o777)===0o700&&directory.uid>0&&directory.gid>0,'compose_storage_directory');
+  need(fs.readdirSync(dataDirectory).length===0,'compose_storage_directory_not_empty');
+  const daemon=daemonIdentity(socketPath,pidFile);
+  const result=spawnSync(docker,['--host','unix://'+socketPath,'run','--rm','--pull','never','--platform','linux/amd64','--network','none',
+    '--read-only','--user',directory.uid+':'+directory.gid,'--cap-drop','ALL','--security-opt','no-new-privileges:true',
+    '--tmpfs','/tmp:rw,noexec,nosuid,nodev,mode=1777,size=67108864',
+    '--mount','type=bind,source='+dataDirectory+',target=/var/lib/leafseamer,bind-recursive=disabled',
+    '--entrypoint','/usr/local/bin/node',image,'--disallow-code-generation-from-strings','/opt/leafseamer/dist/cli.mjs',
+    'init-storage','--data-dir','/var/lib/leafseamer','--to-revision','current'],
+    {env,cwd:'/',encoding:'utf8',timeout:120000,maxBuffer:65536});
+  need(result.status===0,'compose_storage_result_unknown');
+  need(equal(daemon,daemonIdentity(socketPath,pidFile)),'compose_host_daemon_changed');
+  const after=fs.lstatSync(dataDirectory);
+  need(after.dev===directory.dev&&after.ino===directory.ino,'compose_storage_directory');
+  const database=fs.lstatSync(path.join(dataDirectory,'seamer.sqlite'),{throwIfNoEntry:false});
+  need(database?.isFile()&&database.uid===directory.uid&&database.gid===directory.gid&&
+    (database.mode&0o077)===0&&database.nlink===1&&database.size>0,'compose_storage_receipt');
+  let receipt;
+  try{receipt=JSON.parse(result.stdout);}catch{need(false,'compose_storage_receipt');}
+  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$(?![\s\S])/;
+  need(receipt?.event==='storage_initialized'&&receipt.authority==='seamer'&&receipt.ready===false&&
+    receipt.maintenance_state==='protected'&&uuid.test(receipt.service_id)&&uuid.test(receipt.database_instance_id)&&
+    typeof receipt.schema_revision==='string'&&/^[1-9]\d{0,8}$(?![\s\S])/.test(receipt.schema_revision),'compose_storage_receipt');
+  return {image,uid:directory.uid,gid:directory.gid,data_dir:dataDirectory,service_id:receipt.service_id,
+    database_instance_id:receipt.database_instance_id,schema_revision:receipt.schema_revision};
 }
 
 async function openPinnedClock(directory,artifact){

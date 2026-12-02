@@ -81,7 +81,7 @@ Linux Controller 与 Seamer 的安装包都提供 `start-protected-ingress` 命�
 
 ### Docker Compose 保护态部署
 
-`dist/linux-compose.mjs` 从 `leafseamer.linux-compose-protected/1` 计划生成双服务启动配置、Nginx 配置和 `compose.json`。先分开初始化并显式迁移两个服务库，再准备按实际服务身份构建的 GUI、三套 TLS 材料和已加载至本机的 Linux amd64 镜像。业务镜像须提供 `/usr/local/bin/node` 和 `/opt/leafseamer/dist/cli.mjs`，以及锁定的运行依赖。代理镜像须提供 `/usr/sbin/nginx`。
+`dist/linux-compose.mjs` 从 `leafseamer.linux-compose-protected/1` 计划生成双服务启动配置、Nginx 配置和 `compose.json`。先按下文准备两个服务库，再准备按实际服务身份构建的 GUI、三套 TLS 材料和已加载至本机的 Linux amd64 镜像。业务镜像须提供 `/usr/local/bin/node` 和 `/opt/leafseamer/dist/cli.mjs`，以及锁定的运行依赖。代理镜像须提供 `/usr/sbin/nginx`。
 
 | 计划字段 | 内容 |
 | --- | --- |
@@ -94,6 +94,14 @@ Linux Controller 与 Seamer 的安装包都提供 `start-protected-ingress` 命�
 | `cgroup` | 可选。提供本机 Docker 的 `driver`（`cgroupfs` 或 `systemd`）和新启动代的 UUID v4 `generation_id`。需要固定容器私有 cgroup 证据时设置 `namespace` 为 `private` |
 
 镜像填写 `仓库@sha256:摘要` 或预装镜像的 `sha256:镜像ID`。子网内为三个容器分配不同地址，避开网络、广播和默认网关地址。数据目录、GUI 和 TLS 路径使用独立的绝对路径。数据目录由对应服务的 UID/GID 写入，三个私钥分别授予对应容器进程读取权限。输出目录的父目录应已存在，输出目录由生成器创建。
+
+首次部署时，在 Linux 宿主准备一个空的 Seamer 数据目录，所有者和组为计划中的非 root UID/GID，权限为 `0700`。直接父目录由 root 管理，组和其他用户均无写权限。数据卷需支持硬链接。将 `SEAMER_IMAGE` 设置为已审核并预载的 Seamer 镜像摘要，以本机管理员身份执行以下命令。
+
+```sh
+leafseamer-compose init-seamer-storage --data-dir /srv/leafseamer/seamer --image "$SEAMER_IMAGE"
+```
+
+命令使用该镜像的 `init-storage --to-revision current`，在断网容器中创建当前版本数据库。把回执中的 `image`、`uid`、`gid`、`data_dir`、`service_id` 和 `database_instance_id` 用于计划的 `seamer` 部分。`schema_revision` 供核对。再次指定非空目录会返回 `compose_storage_directory_not_empty`。若运行中断或返回 `compose_storage_result_unknown`，请保留目录，以同一镜像、账号和目录运行 Seamer 的 `identity-status` 查回身份。已有实例的版本升级仍使用停机迁移流程。
 
 首次配对部署时，先以计划中的 Controller UID/GID 初始化并显式迁移专用数据目录。服务保持停止，在受保护的 Linux 宿主上使用与镜像内 Controller 构建清单一致的本机安装包。以本机管理员身份在终端运行下面的命令，将路径替换为实际安装路径和计划中的 `controller.data_dir`。
 

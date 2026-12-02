@@ -37,7 +37,7 @@ function selection(value){
     /^leafseamer\.api\.v1\.product[1-9][0-9]*$(?![\s\S])/.test(value.contract_id)&&typeof value.contract_digest==='string'&&
     value.contract_digest.startsWith('sha256:')&&checksum(value.contract_digest.slice(7));
 }
-function guiAssets(gui,origin,issuer,services){
+function readGuiBuild(gui,collect){
   need(exact(gui,'directory,manifest_sha256')&&typeof gui.manifest_sha256==='string'&&gui.manifest_sha256.startsWith('sha256:')&&
     checksum(gui.manifest_sha256.slice(7)),'ingress_gui');
   const root=absolute(gui.directory),bytes=readDeploymentFile(root+'/gui-manifest.json',65536);
@@ -54,17 +54,72 @@ function guiAssets(gui,origin,issuer,services){
     const content=readDeploymentFile(root+'/'+file,file==='site.json'?32768:16777216);total+=content.length;
     need(total<=33554432&&hash(content)===digest,'ingress_gui_digest');
     if(file==='site.json')site=JSON.parse(content);
+    collect?.(file,content);
   }
   const listed=entries.map(([file])=>file);
   need(listed.includes('index.html')&&listed.includes('SDK-LICENSE.txt')&&listed.some(file=>file.endsWith('.js'))&&listed.some(file=>file.endsWith('.css'))&&
-    site&&['leafseamer.gui.site/1','leafseamer.gui.site/2','leafseamer.gui.site/3'].includes(site.format)&&site.service_id===issuer.service_id&&
-    site.database_instance_id===issuer.database_instance_id&&selection(site.selection)&&site.selection.contract_id===manifest.selection.contract_id&&
+    site&&['leafseamer.gui.site/1','leafseamer.gui.site/2','leafseamer.gui.site/3'].includes(site.format)&&
+    selection(site.selection)&&site.selection.contract_id===manifest.selection.contract_id&&
     site.selection.contract_digest===manifest.selection.contract_digest,'ingress_gui_scope');
+  return {root,listed,manifest,site};
+}
+
+function guiAssets(gui,origin,issuer,services){
+  const {root,listed,site}=readGuiBuild(gui);
+  need(site.service_id===issuer.service_id&&site.database_instance_id===issuer.database_instance_id,'ingress_gui_scope');
   if(site.seamer!==undefined&&site.seamer!==null){
     const seamer=services.find(service=>service.role==='seamer'&&service.service_id===site.seamer.service_id);
     need(seamer&&seamer.database_instance_id===site.seamer.database_instance_id&&site.seamer.base_url===origin+'/services/'+seamer.service_id,'ingress_gui_scope');
   }
   return {root,listed};
+}
+
+export function prepareComposeGui(plan,outputParent,siteLabel='LeafSeamer'){
+  need(plan?.format==='leafseamer.linux-compose-protected/1','ingress_plan');
+  const {management,controller,seamer,gui}=plan;
+  need(dnsName(management?.host)&&port(management.port),'ingress_management');
+  need(uuid(controller?.service_id)&&uuid(controller.database_instance_id)&&uuid(seamer?.service_id)&&
+    uuid(seamer.database_instance_id)&&seamer.service_id!==controller.service_id,'ingress_service');
+  need(typeof siteLabel==='string'&&siteLabel.length>0&&siteLabel.length<=120&&!/[\u0000-\u001f\u007f]/.test(siteLabel),'ingress_gui_label');
+  const parent=absolute(outputParent),source=absolute(gui?.directory);
+  need(fs.realpathSync(parent)===parent&&fs.realpathSync(source)===source&&parent!==source&&!parent.startsWith(source+'/'),'ingress_path');
+  for(let current=parent;current!=='/';current=path.dirname(current)){
+    const stat=fs.lstatSync(current);
+    const stickyAncestor=current!==parent&&stat.uid===0&&(stat.mode&0o1000)!==0;
+    need(stat.isDirectory()&&(stat.uid===0||stat.uid===process.geteuid())&&((stat.mode&0o022)===0||stickyAncestor),'ingress_gui_destination');
+  }
+  const assetsDirectory=path.join(source,'assets');
+  need(fs.realpathSync(assetsDirectory)===assetsDirectory,'ingress_path');
+  const files=new Map();
+  const {manifest,site}=readGuiBuild(gui,(name,bytes)=>files.set(name,bytes));
+  need(exact(site,'database_instance_id,format,selection,service_id,site_label')&&site.format==='leafseamer.gui.site/1'&&
+    site.service_id===null&&site.database_instance_id===null,'ingress_gui_already_configured');
+  const origin='https://'+management.host+(management.port===443?'':':'+management.port);
+  need(URL.canParse(origin)&&new URL(origin).origin===origin,'ingress_management');
+  const configured={format:'leafseamer.gui.site/2',selection:manifest.selection,site_label:siteLabel,
+    service_id:controller.service_id,database_instance_id:controller.database_instance_id,
+    seamer:{service_id:seamer.service_id,database_instance_id:seamer.database_instance_id,
+      base_url:origin+'/services/'+seamer.service_id,service_label:'Seamer'}};
+  const siteBytes=Buffer.from(JSON.stringify(configured)+'\n');
+  files.set('site.json',siteBytes);
+  manifest.artifacts['site.json']=hash(siteBytes);
+  const manifestBytes=Buffer.from(JSON.stringify(manifest,null,2)+'\n');
+  const directory=fs.mkdtempSync(path.join(parent,'leafseamer-gui-'));
+  try{
+    fs.mkdirSync(path.join(directory,'assets'),{mode:0o755});
+    files.set('gui-manifest.json',manifestBytes);
+    for(const [name,bytes] of files){
+      const file=path.join(directory,name);
+      fs.writeFileSync(file,bytes,{flag:'wx',mode:0o644});
+      fs.chmodSync(file,0o644);
+    }
+    fs.chmodSync(path.join(directory,'assets'),0o755);
+    fs.chmodSync(directory,0o755);
+    return {directory,manifest_sha256:'sha256:'+hash(manifestBytes)};
+  }catch(error){
+    fs.rmSync(directory,{recursive:true,force:true});
+    throw error;
+  }
 }
 
 const csp="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";

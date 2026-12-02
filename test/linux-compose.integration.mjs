@@ -250,25 +250,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   }
   const controller=setupService('controller',2),seamer=setupService('seamer',3);
   const management={bind_address:'127.0.0.1',host,port,...certificates('management',host)};
-  const directory=path.join(root,'gui');
-  fs.mkdirSync(directory);
-  const manifest=parseFile(path.join(guiRoot,'gui-manifest.json'));
+  const sourceManifest=fs.readFileSync(path.join(guiRoot,'gui-manifest.json'));
+  const originalGui={directory:guiRoot,manifest_sha256:'sha256:'+hash(sourceManifest)};
   const site={format:'leafseamer.gui.site/2',service_id:controller.service_id,database_instance_id:controller.database_instance_id,
-    site_label:'套件联调',selection:manifest.selection,seamer:{service_id:seamer.service_id,database_instance_id:seamer.database_instance_id,
+    site_label:'套件联调',selection:JSON.parse(sourceManifest).selection,seamer:{service_id:seamer.service_id,database_instance_id:seamer.database_instance_id,
       base_url:origin+'/services/'+seamer.service_id,service_label:'Seamer'}};
-  for(const [name,digest] of Object.entries(manifest.artifacts)){
-    if(name==='site.json')continue;
-    const bytes=fs.readFileSync(path.join(guiRoot,name));
-    assert.equal(hash(bytes),digest);
-    const destination=path.join(directory,name);
-    fs.mkdirSync(path.dirname(destination),{recursive:true});
-    fs.writeFileSync(destination,bytes);
-  }
-  const siteBytes=JSON.stringify(site)+'\n';
-  fs.writeFileSync(path.join(directory,'site.json'),siteBytes);
-  manifest.artifacts['site.json']=hash(siteBytes);
-  const manifestBytes=JSON.stringify(manifest);
-  fs.writeFileSync(path.join(directory,'gui-manifest.json'),manifestBytes);
   assert.equal(Boolean(socketPath),Boolean(pidFile));
   const manage=Boolean(socketPath),generationId=crypto.randomUUID();
   const supervised=process.env.LEAFSEAMER_TEST_COMPOSE_BOOTSTRAP==='1';
@@ -277,8 +263,19 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   assert.ok(!workerControl||supervised);
   if(manage)assert.equal(process.env.DOCKER_HOST,'unix://'+socketPath);
   const plan={format:'leafseamer.linux-compose-protected/1',subnet:range+'.0/29',management,controller,seamer,
-    nginx:{image:images.nginx,uid,gid,address:range+'.4'},gui:{directory,manifest_sha256:'sha256:'+hash(manifestBytes)},
+    nginx:{image:images.nginx,uid,gid,address:range+'.4'},gui:originalGui,
     ...(manage&&{cgroup:{driver:'cgroupfs',generation_id:generationId,namespace:'private'}}),...(workerControl&&{worker_control:true})};
+  const inputPlan=path.join(root,'gui-input-plan.json');
+  fs.writeFileSync(inputPlan,JSON.stringify(plan),{mode:0o600});
+  plan.gui=JSON.parse(run(process.execPath,[file('../dist/linux-compose-admin.mjs'),'prepare-gui',
+    '--plan',inputPlan,'--output-parent',root,'--site-label',site.site_label]));
+  const manifest=parseFile(path.join(plan.gui.directory,'gui-manifest.json'));
+  assert.deepEqual(fs.readFileSync(path.join(guiRoot,'gui-manifest.json')),sourceManifest);
+  for(const [name,digest] of Object.entries(JSON.parse(sourceManifest).artifacts)){
+    const installed=fs.readFileSync(path.join(plan.gui.directory,name));
+    assert.equal(hash(installed),manifest.artifacts[name]);
+    if(name!=='site.json')assert.equal(hash(installed),digest);
+  }
   let source,admissions,referenceAdmissions;
   assert.ok(!referenceExecutable||supervised);
   if(referenceImage){
@@ -621,6 +618,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const script=Object.keys(manifest.artifacts).find(name=>name.endsWith('.js'));
   assert.equal(hash((await send('/')).body),manifest.artifacts['index.html']);
   assert.equal(hash((await send('/'+script)).body),manifest.artifacts[script]);
+  for(const name of ['index.html',...Object.keys(manifest.artifacts).filter(file=>file.endsWith('.js')||file.endsWith('.css'))]){
+    const asset=await send('/'+name);
+    assert.equal(asset.status,200);
+    assert.equal(hash(asset.body),manifest.artifacts[name]);
+  }
   function bindClockPublisher(role,descriptor){
     const {canonical,ref,seal}=clockValues;
     const clock=clocks[role];

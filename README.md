@@ -118,6 +118,14 @@ python3 -I /opt/leafseamer/controller/tools/enroll_admin.py --node /opt/leafseam
 
 输入首位管理员的登录名和密码，保存返回的人员、签发方、签发代和事务标识。若登记中断，使用同一安装的 `identity-status --data-dir <目录>` 查回结果。启用双服务后，用刚登记的人员登录，并核对一次性授权中的管理员标识与登记回执一致。见[Compose 首次配对](#compose-首次配对)。
 
+**首次准备 GUI。** 将双服务建库回执里的身份填入计划的 `controller` 和 `seamer`，填写 `management.host` 与 `management.port`。将 `gui.directory` 指向未绑定站点的 GUI 安装包 `dist` 目录，`gui.manifest_sha256` 填写从可信发行资料取得的该目录清单摘要（含 `sha256:` 前缀）。预建一个由安装账号管理、可供 Nginx 遍历的输出父目录。安装账号执行以下命令即可使用预构建资产。
+
+```sh
+leafseamer-compose prepare-gui --plan /srv/leafseamer/plan.json --output-parent /srv/leafseamer/sites --site-label 主控台
+```
+
+命令核验源清单及全部列出的资产，在新目录生成站点配置和清单，并返回可直接填入计划 `gui` 字段的 JSON。用返回值替换该字段后，再生成下面的 Compose 配置。Seamer 地址取自管理 HTTPS 地址和实际服务身份。显示名称默认 `LeafSeamer`。已有绑定的 GUI 可按原清单直接部署，首次配置命令会拒绝重绑。
+
 ```sh
 node dist/linux-compose.mjs --config /srv/leafseamer/plan.json --output /srv/leafseamer/generation
 docker compose -p leafseamer -f /srv/leafseamer/generation/compose.json config
@@ -127,7 +135,7 @@ docker compose -p leafseamer -f /srv/leafseamer/generation/compose.json stop
 
 只有 Nginx 发布管理端口。业务容器加入内部桥接网络，分别挂载自己的可写数据库目录和只读 TLS 文件。Compose 使用固定镜像、非 root 用户、只读根文件系统和禁止提权设置，关闭自动重启。该路径运行保护态 HTTPS，可信运行域、宿主认证时钟和首次配对由后续受信装配提供。[Docker Compose 服务配置](https://docs.docker.com/reference/compose-file/services/)、[Docker Compose 网络配置](https://docs.docker.com/reference/compose-file/networks/)
 
-[Compose 联调用例](test/linux-compose.integration.mjs) 使用 `LEAFSEAMER_COMPOSE_CONTROLLER_IMAGE`、`LEAFSEAMER_COMPOSE_SEAMER_IMAGE`、`LEAFSEAMER_COMPOSE_NGINX_IMAGE` 指定本机镜像，以 `LEAFSEAMER_COMPOSE_GUI_ROOT` 指向构建好的 GUI。用例运行在独立 Compose 项目，使用临时数据库与证书。
+[Compose 联调用例](test/linux-compose.integration.mjs) 使用 `LEAFSEAMER_COMPOSE_CONTROLLER_IMAGE`、`LEAFSEAMER_COMPOSE_SEAMER_IMAGE`、`LEAFSEAMER_COMPOSE_NGINX_IMAGE` 指定本机镜像，以 `LEAFSEAMER_COMPOSE_GUI_ROOT` 指向未绑定站点的 GUI 制品目录。用例运行在独立 Compose 项目，使用临时数据库与证书。
 
 已启用定时模拟器派发的联调可追加 `LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RECOVERY_RECONCILIATION=1`。用例在临时 Seamer 库注入原结算失败，随后经人员批准核对已完成的写入。停机后对照两端的命令终态、恢复结算和活动槽释放，并验证模拟器只收到一次写入。
 

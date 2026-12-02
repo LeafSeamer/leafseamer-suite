@@ -77,7 +77,7 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,digest,scheduledDispatch=false,trustedEventTime=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,digest,scheduledDispatch=false,trustedEventTime=false}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -123,7 +123,8 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     const inbox=receiver.prepare('SELECT * FROM subscription_reconcile_inbox WHERE apply_id=? AND event_id=?').get(linked.apply_id,origin.event_id);
     assert.deepEqual(JSON.parse(inbox.body_jcs).payload,postArm.event);
     const observation=JSON.parse(inbox.observation_jcs);
-    assert.equal(observation.age_basis,'trusted_utc');
+    assert.equal(observation.age_basis,'trusted_utc',JSON.stringify({source_time:!!observation.source_time_evidence,
+      source_reference:!!observation.source_reference_bundle,reason_codes:observation.disposition.reason_codes,trigger_reason:postArmDecision.reason}));
     const saved=receiver.prepare('SELECT body_jcs,body_digest FROM automation_trigger_decision WHERE ingest_epoch=? AND receive_sequence=?')
       .all(inbox.ingest_epoch,inbox.receive_sequence);
     assert.equal(saved.length,1);
@@ -132,6 +133,8 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     assert.equal(decision.arm_generation,'1');
     assert.equal(decision.disposition,'protected');
     assert.equal(decision.reason,'event_age_policy_unconfigured');
+    const {run_id,decision_id,receive_cursor,disposition,reason,execution_id}=decision;
+    assert.deepEqual(postArmDecision,{run_id,decision_id,receive_cursor,disposition,reason,execution_id,decision_digest:saved[0].body_digest});
     assert.equal(decision.run_revision_before,decision.run_revision_after);
     assert.deepEqual(decision.pause_latches??[],[]);
     assert.equal(decision.execution_id,null);

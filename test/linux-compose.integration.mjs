@@ -1186,16 +1186,20 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         await clocks[role].publish();
       }
       let renewal=null,renewalFailure=null,phase=admin?.phase??outcome.record.phase;
-      async function publishClocks(){
-        for(const role of ['controller','seamer'])await clocks[role].publish();
+      function refreshAuthenticationClocks(){
+        if(renewalFailure)return Promise.reject(renewalFailure);
+        renewal??=Promise.allSettled([clocks.controller.publish(),clocks.seamer.publish()]).then(results=>{
+          for(const result of results)if(result.status==='rejected')throw result.reason;
+        }).finally(()=>{renewal=null;});
+        return renewal;
       }
       const renew=setInterval(()=>{
         if(renewal)return;
-        renewal=publishClocks().catch(error=>{renewalFailure=error;clearInterval(renew);}).finally(()=>{renewal=null;});
+        refreshAuthenticationClocks().catch(error=>{renewalFailure=error;clearInterval(renew);});
       },1200);
       const containers=admin?.containers??outcome.record.detail.runtime_binding.containers;
       return {containers,admissions,inbox:path.join(generationDirectory,'first-pairing'),phase:()=>phase,
-        simulator:simulatorFiles,scheduledReferenceWithdrawal,
+        simulator:simulatorFiles,scheduledReferenceWithdrawal,refreshAuthenticationClocks,
         events:role=>docker('logs',containers[role]).split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line)),
         ...(scheduleClockLoss&&{withdrawSeamerReference(){
           const {directory}=pairingReference.capture.seamer;
@@ -1206,7 +1210,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         }}),
         async stop(){
           clearInterval(renew);
-          await renewal;
+          if(renewal)await renewal.catch(error=>{renewalFailure=error;});
           try{
             phase=admin?await admin.stop():managedHost.retire().phase;
             assert.equal(phase,'retired');

@@ -165,7 +165,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       ...(simulatorArmPreflight&&{[armFile]:armApproval})});
   const generation=await launch({controller:controllerPairing,seamer:{...seamerPairing,await_first_pairing:true}});
   let activated,authorizationId,browserDraft,eventConsumer,simulatorSubscription,publishedSimulator,approvedSimulator,armPreflights,armedSimulator,scheduledSimulator,stoppedSchedule,verifyReadyArmPreflight;
-  let originalDraft,oldWrite,secondDraft,freshWrite;
+  let originalDraft,oldWrite,secondDraft,freshWrite,postArmDecision;
   let pairingFailure;
   function draftRequest(context,name){
     return {context:{context_id:context.context_id,idempotency_key:id()},content:{policy_ref:policyRef,selections:[],
@@ -303,6 +303,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
         const {context_id}=await call('create-arm-context',contextRequest);
         const preflightRequest={run_id:publishedSimulator.run.run_id,expected_revision:'2',context_id};
         await call('record-arm-preflight',{...preflightRequest,context_id:null},422);
+        if(generation.simulator.postArmWrite)await generation.refreshAuthenticationClocks();
         const pending=await call('record-arm-preflight',preflightRequest);
         assert.equal(pending.preflight.observation.can_arm,false);
         assert.equal(pending.preflight.observation.sources[0].state,'baseline_required');
@@ -332,6 +333,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
             await call('record-arm-preflight',preflightRequest,429);
             return;
           }
+          if(generation.simulator.postArmWrite)await generation.refreshAuthenticationClocks();
           armBearer=await issueToken(actor,service_id,['request.create','run.read','run.arm']);
           const readyContext=await call('create-arm-context',contextRequest);
           const armRequest={run_id:preflightRequest.run_id,reservation:{context:{context_id:readyContext.context_id,idempotency_key:id()},expected_run_revision:'2'}};
@@ -369,6 +371,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           assert.equal(armed.revision,completed.completion.completed_run_revision);
           assert.equal(armed.active_operation_id,null);
           assert.equal(armed.last_receive_seq,'1');
+          if(generation.simulator.postArmWrite)fs.writeFileSync(generation.simulator.postArmWrite,'',{flag:'wx'});
           assert.deepEqual(await call('observe-and-arm',armRequest),reserved);
           assert.deepEqual(await call('complete-arm',{operation_ref}),completed);
           if(scheduledDispatch){
@@ -397,7 +400,6 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           }
           armedSimulator={reserved,completed};
           if(generation.simulator.postArmWrite){
-            fs.writeFileSync(generation.simulator.postArmWrite,'',{flag:'wx'});
             const observed=await waitFor(async()=>{
               readSimulatorFile(generation.simulator,'result');
               const run=await readRun();
@@ -408,6 +410,15 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
             assert.deepEqual(observed.pause_latches,armed.pause_latches);
             assert.equal(observed.active_execution_id,null);
             assert.equal(observed.dispatch_eligible,false);
+            const request={run_id:armed.run_id};
+            const decisionReader=await issueToken(actor,service_id,['run.read']);
+            const reply=await localRequest(runApprovalRoute,'inspect-latest-trigger',request,decisionReader);
+            assert.equal(reply.status,200,reply.data);
+            postArmDecision=JSON.parse(reply.data).result;
+            assert.equal(postArmDecision.run_id,armed.run_id);
+            assert.equal(postArmDecision.receive_cursor.receive_sequence,observed.last_receive_seq);
+            const restricted=await issueToken(actor,service_id,['request.create']);
+            assert.equal((await localRequest(runApprovalRoute,'inspect-latest-trigger',request,restricted)).status,403);
           }
           armPreflights=[pending,{preflight_ref:operation.preflight_ref}];
         };
@@ -526,7 +537,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.deepEqual(saved.sort(),[originalDraft.definition_id,secondDraft.definition_id].sort());
       assert.equal(store.prepare('SELECT count(*) AS n FROM definition_identity').get().n,2+Number(!!browserDraft)+(verifyPublication?3:0));
     }
-    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,digest,scheduledDispatch,trustedEventTime});
+    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,postArmDecision,digest,scheduledDispatch,trustedEventTime});
     if(scheduledDispatch){
       if(generation.withdrawSeamerReference)verifyDurableSimulatorScheduleStop(store,issuer,stoppedSchedule,digest);
       else if(generation.scheduledReferenceWithdrawal)verifyDurableSimulatorDispatchWithdrawal(store,issuer,scheduledSimulator,digest);

@@ -1187,6 +1187,8 @@ Linux Compose 联调已核对同一场次的定时受理、有效 Guard 回执�
 
 **Linux 配对模拟器的首次接收年龄已验收。** 在受监督 Compose 中，Controller 保存新写入的来源时间，Seamer 从已授权的配对通道读取对应参考原件。两端 SQLite 记录核对了同一事件和来源摘要、接收端独立的时钟域及有界的首次接收年龄，结果为 `trusted_utc`。这次事件在布防前送达，处置为 `observed_only`。Linux 布防后触发和恢复后执行新动作仍待验收。[配对时间用例](../test/fixtures/linux-compose-simulator-subscription.mjs)
 
+**Linux 错过的定时场次已验收恢复拒绝。** 隔离 Compose 中，Controller 在模拟器首次写入前撤回参考时间，保存从未发送的关闭证据。Seamer 的恢复预检读回已释放资源和受阻终态。持有恢复权限的人员取得原执行的预览，再提交恢复预留，得到 HTTP 409 与 `PREFLIGHT_INELIGIBLE`。预览标明 `scheduled_occurrence_not_replayed`。再次读取时运行修订与活动执行相同，仍处于暂停状态；SQLite 核对该运行没有新增恢复操作。事件触发执行以新资格完成首次动作的 Linux 验收仍开放。[模拟器恢复用例](../test/fixtures/linux-compose-simulator-recovery.mjs)
+
 **工作台可从空白草稿创建规则和状态机。** 操作员填写当前 Seamer 范围内的策略引用和事件绑定标识，将起始程序填入文档，再显式保存。真实 Edge 经配对双服务 HTTPS 创建两类草稿，按定义标识重新查询后，程序、策略引用和选择均与保存内容一致。已保存程序的类型切换和完整语义诊断待完成。[工作台使用说明](https://github.com/LeafSeamer/leafseamer-gui#readme)
 
 **规则与状态机草稿已支持双向切换。** 操作员在本地预览目标程序，可保留兼容步骤或明确清除原步骤。多转换状态机须选定一个转换。Edge 经双服务 HTTPS 验证了预览取消、原文改变后拒绝采用旧预览、显式保存及按定义标识读回。仅内容修订增加，原策略、绑定选择和元数据保持一致。最近三轮已取得 Linux 首次接收年龄的跨服务证据，并关闭工作台两种程序的新建和切换缺口。Linux 布防后触发、恢复后执行新动作、工作台完整语义诊断及实物设备验收仍待完成。[工作台使用说明](https://github.com/LeafSeamer/leafseamer-gui#readme)

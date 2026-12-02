@@ -82,3 +82,38 @@ export async function reconcileComposeSimulatorWrite({scheduled,priorApproval,bi
   assert.deepEqual(await call('get-recovery-operation',choose),result);
   return {operationId:operation_id,completion,preparation:prepared.targets[0],approval:{...priorApproval,proposal_ref,endorsement_ref,approval_ref}};
 }
+
+export async function verifyMissedScheduleRecovery({scheduled,localRequest,bearer,readRun,waitFor,digest}){
+  const {run,admission}=scheduled;
+  const target={run_id:run.run_id,execution_id:admission.execution_id};
+  async function request(operation,body){
+    const response=await localRequest(runApprovalRoute,operation,body,bearer);
+    return {status:response.status,...JSON.parse(response.data)};
+  }
+  function success(reply){
+    assert.equal(reply.status,200,JSON.stringify(reply));
+    return reply.result;
+  }
+  const checked=success(await request('preflight-recovery',target));
+  assert.equal(checked.current_resources.state,'verified');
+  assert.deepEqual(checked.current_resources.steps.map(step=>step.state),['released']);
+  assert.deepEqual(checked.steps.map(step=>step.terminal.outcome),['blocked']);
+  const {context_id}=success(await request('create-resume-context',{ttl_ms:30000,max_unique_requests:1}));
+  const context={context_id,idempotency_key:id()};
+  await waitFor(async()=>{
+    const {preview_ref,preview}=success(await request('preview-recovery',{...target,expected_revision:run.revision}));
+    assert.equal(preview_ref.digest,digest(preview));
+    assert.equal(preview.snapshot.execution_ref.object_id,target.execution_id);
+    assert.equal(preview.plan.mode,'blocked');
+    assert.deepEqual(preview.plan.items.map(item=>[item.step_id,item.decision,item.reason]),
+      [[admission.first_step_id,'stop','scheduled_occurrence_not_replayed']]);
+    const result=await request('resume',{run_id:run.run_id,reservation:{context,expected_revision:run.revision,preview_ref}});
+    if(result.status===409&&result.error==='PREFLIGHT_EXPIRED')return null;
+    assert.equal(result.status,409,JSON.stringify(result));assert.equal(result.error,'PREFLIGHT_INELIGIBLE');
+    return true;
+  },8000,'Expired recovery preview');
+  const latest=await readRun();
+  assert.equal(latest.revision,run.revision);
+  assert.equal(latest.lifecycle,'paused');
+  assert.equal(latest.active_execution_id,target.execution_id);
+}

@@ -113,7 +113,7 @@ export function verifyDurableSimulatorScheduleStop(receiver,publisher,stopped,di
     WHERE json_extract(body_jcs,'$.metadata.dispatch.mode')='scheduled'`).get(),undefined);
 }
 
-export function verifyDurableSimulatorDispatchWithdrawal(receiver,publisher,{admission,withdrawal},digest){
+export function verifyDurableSimulatorDispatchWithdrawal(receiver,publisher,{admission,withdrawal,run},digest){
   const {execution_id,first_step_id}=admission,{command_id,permit_id,guard_id,tick_ns}=withdrawal;
   const saved=receiver.prepare('SELECT body_jcs,body_digest FROM schedule_execution_admission WHERE execution_id=?').get(execution_id);
   assert.deepEqual(JSON.parse(saved.body_jcs),admission);
@@ -124,6 +124,7 @@ export function verifyDurableSimulatorDispatchWithdrawal(receiver,publisher,{adm
   assert.equal(terminal.state.outcome,'blocked');
   assert.equal(terminal.state.reason_code,'execution_closed');
   assert.equal(receiver.prepare('SELECT 1 FROM automation_execution_commit WHERE execution_id=?').get(execution_id),undefined);
+  assert.equal(receiver.prepare('SELECT 1 FROM automation_recovery_operation WHERE run_id=?').get(run.run_id),undefined);
   const original=JSON.parse(publisher.prepare('SELECT body_jcs FROM command_admission_source WHERE command_id=?').get(command_id).body_jcs);
   assert.equal(original.schedule_binding.occurrence_ref.id,admission.occurrence_id);
   const final=JSON.parse(publisher.prepare('SELECT body_jcs FROM command_final_admission WHERE permit_id=? AND command_id=?').get(permit_id,command_id).body_jcs);

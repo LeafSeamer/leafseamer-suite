@@ -136,7 +136,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       identity=enrollment.identity;
     }else{
       identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
-      const revision=reconcileScheduledWrite?'47':pairedReference?'39':'33';
+      const revision=reconcileScheduledWrite||scheduledReferenceWithdrawal?'47':pairedReference?'39':'33';
       bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',revision]);
       if(reconcileScheduledWrite){
         const db=new DatabaseSync(path.join(data_dir,'seamer.sqlite'));
@@ -1233,11 +1233,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       };
     }
     await completeLinuxComposeFirstPairing({root,plan:pairPlan,enrollment,login,clockValues,launch,send,selection:manifest.selection,verifyBrowser,
-      verifyLocalExtension:!!pairingWorkerRuntime&&!pairedSimulator,pairedSimulator,scheduledDispatch,trustedEventTime,reconcileScheduledWrite,restartPairing});
+      verifyLocalExtension:!!pairingWorkerRuntime&&!pairedSimulator,pairedSimulator,scheduledDispatch,trustedEventTime,scheduledReferenceWithdrawal,reconcileScheduledWrite,restartPairing});
     if(restartPairing)t.diagnostic('Suite 命令正常启停并查询两代状态，拒绝错制品和重复启动，原配对与草稿读回一致');
     if(reconcileScheduledWrite)t.diagnostic('Linux 模拟器定时写入后的恢复结算已落库，原有写入只执行一次');
     else if(scheduledDispatch&&!scheduleClockLoss&&!scheduledReferenceWithdrawal)t.diagnostic('Linux 模拟器定时写入、实际效果和运行活动槽释放已核对');
-    if(scheduledReferenceWithdrawal)t.diagnostic('Linux 定时派发写前撤回，实际停发及两端持久结果已核对');
+    if(scheduledReferenceWithdrawal)t.diagnostic('Linux 定时派发写前停发，已核对恢复预留被拒、原执行仍暂停及两端持久结果');
     if(scheduleClockLoss)t.diagnostic('Seamer 授时失效后原场次持久停发，恢复审批文件后未补发');
     if(trustedEventTime)t.diagnostic('已核对模拟器来源时间、接收端参考原件和首次接收年龄区间');
     if(pairedSimulator)t.diagnostic('同代模拟器来源原件、Seamer 摄取和 Controller 确认已核对');

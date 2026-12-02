@@ -13,7 +13,7 @@ import {approveComposeSimulatorRun,composeSimulatorDeviceScope,publishComposeSim
 
 import {runComposeSimulatorSchedule,schedulePermissions,verifyDurableSimulatorSchedule,verifyDurableSimulatorScheduleStop,
   verifyDurableSimulatorDispatchWithdrawal} from './linux-compose-simulator-schedule.mjs';
-import {reconcileComposeSimulatorWrite,recoveryPermissions} from './linux-compose-simulator-recovery.mjs';
+import {reconcileComposeSimulatorWrite,verifyMissedScheduleRecovery,recoveryPermissions} from './linux-compose-simulator-recovery.mjs';
 
 const id=()=>crypto.randomUUID();
 const sha=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
@@ -22,7 +22,7 @@ const node='/usr/local/bin/node',cli='/opt/leafseamer/dist/cli.mjs',loopback='ht
 const permissions=['auth.manage','auth.read'];
 
 export async function completeLinuxComposeFirstPairing({root,plan,enrollment,login,clockValues,launch,send,selection,verifyBrowser=null,
-  verifyLocalExtension=false,pairedSimulator=false,trustedEventTime=false,scheduledDispatch=false,reconcileScheduledWrite=false,restartPairing=false}){
+  verifyLocalExtension=false,pairedSimulator=false,trustedEventTime=false,scheduledDispatch=false,scheduledReferenceWithdrawal=false,reconcileScheduledWrite=false,restartPairing=false}){
   const {canonical,digest}=clockValues;
   const {controller,seamer}=plan,{principal_id,issuer_id,issuer_epoch}=enrollment;
   const certificates=path.join(root,'pairing-certificates');
@@ -231,7 +231,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     const definitions=verifyBrowser||verifyPublication||simulatorPublication||restartPairing?draftPermissions:[];
     const audiencePermissions=[...permissions,...definitions,...(verifyPublication||simulatorPublication?['definition.publish']:[]),
       ...(simulatorPublication?['run.manage','run.read']:[]),...(simulatorRunApproval?['run.approve']:[]),
-      ...(simulatorArmPreflight?['run.arm']:[]),...(scheduledDispatch?schedulePermissions:[]),...(reconcileScheduledWrite?recoveryPermissions:[])].sort();
+      ...(simulatorArmPreflight?['run.arm']:[]),...(scheduledDispatch?schedulePermissions:[]),...(reconcileScheduledWrite?recoveryPermissions:scheduledReferenceWithdrawal?['run.resume']:[])].sort();
     await admin(generation,'grant-audience',{request_id:id(),principal_id,audience:service_id,expected_revision:null,permissions:audiencePermissions,
       not_before_ns:activated.not_before_ns,expires_ns:activated.expires_ns,pairing_ref:{id:activated.binding_id,revision:activated.revision,digest:activated.digest}});
     const bearer=await issueToken(actor,service_id,permissions);
@@ -382,6 +382,10 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
             }catch(error){
               const failures=generation.events('controller').filter(frame=>['simulator_eligibility_failed','simulator_scheduled_command_failed'].includes(frame.event)).slice(-6);
               throw new Error('定时派发未完成 '+JSON.stringify(failures),{cause:error});
+            }
+            if(scheduledReferenceWithdrawal){
+              const bearer=await issueToken(actor,service_id,['request.create','run.read','run.resume']);
+              await verifyMissedScheduleRecovery({scheduled:scheduledSimulator,localRequest,bearer,readRun,waitFor,digest});
             }
             if(reconcileScheduledWrite){
               const recoveryBearer=await issueToken(actor,service_id,['request.create','run.approve','run.read',...recoveryPermissions]);

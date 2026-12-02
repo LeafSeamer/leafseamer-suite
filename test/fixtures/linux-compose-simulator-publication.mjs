@@ -11,7 +11,7 @@ export function composeSimulatorDeviceScope(controller,{device,target_device}){
 }
 
 export async function publishComposeSimulatorDefinition({serviceId,controller,baseline,bindingId,policyRef,selection,
-  bearer,send,localRequest,canonical,digest,policyInterval=null}){
+  bearer,send,localRequest,canonical,digest,policyInterval=null,verifyPolicyDownload=false}){
   const base='/services/'+serviceId+'/api/v1';
   async function request(method,target,body,expected,csrf){
     const response=await send(base+target,{method,headers:{Authorization:bearer,
@@ -58,8 +58,20 @@ export async function publishComposeSimulatorDefinition({serviceId,controller,ba
     const expected={format:'leafseamer.publication-policy-approval/2',policy_ref:prepared.policy_ref,...policyInterval,...limits};
     assert.equal(prepared.approval_json,canonical(expected));
     assert.equal(prepared.approval_sha256,'sha256:'+crypto.createHash('sha256').update(prepared.approval_json).digest('hex'));
+    if(verifyPolicyDownload){
+      const download=await localRequest(eventRoute,operation,input,bearer,'application/octet-stream');
+      assert.equal(download.status,200,download.data);
+      assert.equal(download.contentType,'application/octet-stream');
+      assert.equal(download.data,canonical(expected));
+      assert.equal(download.length,String(Buffer.byteLength(prepared.approval_json)));
+      assert.equal('sha256:'+download.sha256,prepared.approval_sha256);
+      assert.equal(download.approvalDigest,prepared.approval_sha256);
+    }
     const stale={...sourceLimit,approval_ref:{...sourceLimit.approval_ref,digest:digest('stale-source')}};
-    assert.equal((await localRequest(eventRoute,operation,{...input,sources:[stale]},bearer)).status,409);
+    const denied=await localRequest(eventRoute,operation,{...input,sources:[stale]},bearer,'application/octet-stream');
+    assert.equal(denied.status,409);
+    assert.equal(denied.contentType,'application/json');
+    assert.equal(denied.approvalDigest,undefined);
     assert.equal((await localRequest(eventRoute,operation,{...input,sources:[sourceLimit,sourceLimit]},bearer)).status,422);
   }
   const targetDevice=baseline.target_device??baseline.device;

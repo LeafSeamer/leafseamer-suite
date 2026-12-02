@@ -240,12 +240,17 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     const inspection=`const https=require('node:https'),fs=require('node:fs');
       const input=JSON.parse(fs.readFileSync(0,'utf8')),body=Buffer.from(input.body);
       const req=https.request(${JSON.stringify(loopback)}+input.route,{ca:fs.readFileSync(${JSON.stringify(mount+'ca.pem')}),
-        method:'POST',headers:{Authorization:input.bearer,'Content-Type':'application/json','Content-Length':body.length}},res=>{
-        let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>process.stdout.write(JSON.stringify({status:res.statusCode,data})));
+        method:'POST',headers:{Authorization:input.bearer,Accept:input.accept,'Content-Type':'application/json','Content-Length':body.length}},res=>{
+        const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>{
+          const bytes=Buffer.concat(chunks);
+          process.stdout.write(JSON.stringify({status:res.statusCode,data:bytes.toString('utf8'),...(input.accept==='application/octet-stream'&&{
+            sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),contentType:res.headers['content-type'],
+            approvalDigest:res.headers['x-leafseamer-approval-sha256'],length:res.headers['content-length']})}));
+        });
       });req.setTimeout(5000,()=>req.destroy());req.end(body);`;
-    async function localRequest(route,operation,request,authorization=bearer){
+    async function localRequest(route,operation,request,authorization=bearer,accept='application/json'){
       const call=async()=>{
-        const response=await execute(generation.containers.seamer,['-e',inspection],{route,bearer:authorization,body:canonical({operation,request})});
+        const response=await execute(generation.containers.seamer,['-e',inspection],{route,bearer:authorization,accept,body:canonical({operation,request})});
         assert.equal(response.status,0,response.diagnostic);
         const reply=JSON.parse(response.output);
         if(scheduledDispatch&&operation==='inspect'&&reply.status===503&&
@@ -277,7 +282,8 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
         const publicationBearer=await issueToken(actor,service_id,audiencePermissions);
         publishedSimulator=await publishComposeSimulatorDefinition({serviceId:service_id,controller,baseline,bindingId:localParty.binding_id,
           policyRef,selection,bearer:publicationBearer,send,localRequest,canonical,digest,
-          policyInterval:trustedEventTime?{not_before_ns:String(start),expires_ns:String(end)}:null});
+          policyInterval:trustedEventTime?{not_before_ns:String(start),expires_ns:String(end)}:null,
+          verifyPolicyDownload:!simulatorRunApproval});
         if(!simulatorRunApproval)return;
         const approver=await issueToken(actor,service_id,['run.approve','run.read','request.create']);
         const reader=await issueToken(actor,service_id,['run.read','request.create']);

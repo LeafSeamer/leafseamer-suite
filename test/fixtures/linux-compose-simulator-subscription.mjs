@@ -64,9 +64,12 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     assert.equal(replay.status,200,replay.data);
     assert.deepEqual(JSON.parse(replay.data).result,linked);
     await afterWrite?.();
-    if(simulator.postArmWrite)await waitFor(()=>publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
+    if(simulator.postArmWrite)await waitFor(()=>{
+      readSimulatorFile(simulator,'result');
+      return publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
       JOIN service_subscription_delivery_ack a USING(subscription_id,cursor)
-      WHERE d.subscription_id=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`).get(linked.subscription_id));
+      WHERE d.subscription_id=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`).get(linked.subscription_id);
+    },12000,'Controller 未持久确认布防后的来源事件');
     fs.writeFileSync(simulator.finish,'');
     const result=await waitFor(()=>readSimulatorFile(simulator,'result'));
     assert.deepEqual(result.simulatorEvent.incremental.event,event);

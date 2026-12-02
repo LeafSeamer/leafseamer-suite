@@ -251,6 +251,8 @@ leafseamer_linux_member GROUP GROUP_DEVICE GROUP_INODE IMAGE IMAGE_DEVICE IMAGE_
 
 Compose 的 `worker_runtime` 固定宿主 `distribution.directory`、`distribution.manifest_sha256`、`image.file`、`image.sha256`、暂存 `directory`、独立 `uid`／`gid` 及 `channel_directory`。宿主 Node 和 Controller 制品摘要须匹配引导策略。套接字目录应专用、启动前为空、由 root 管理，绝对路径最多 60 字节。Compose 只把它以只读方式挂到 Controller 的 `/run/leafseamer-worker`。在已持有当前发行验证会话的宿主进程中，把同一安装库通过 `installationStore` 交给 `openLinuxComposeHost()`，由宿主按当前封存件和启动授权创建 Worker。Worker 使用同代 Controller 父组下预建的专属空 cgroup。[Compose 宿主入口](src/linux-compose-host.mjs)
 
+在 Linux Compose 模拟器的可信事件时间、运行批准和布防完成联调中，设置 `LEAFSEAMER_TEST_COMPOSE_POST_ARM_ACK_LOSS=1` 可验收确认丢失后的恢复。测试来宾需要 `nsenter` 和 `iptables-legacy`。本场景让动作目标保持关闸，使来源 Worker 在重放期间持续可用。另一个布防场景核验动作目标准备期间的来源事件。丢包用例阻断原订阅连接从 Seamer 发往 Controller 的包，读回布防后的裁决，再通过本机管理入口换代。验收核对同一事件游标的两次发送、新代的持久确认，以及 Seamer 保留的首次观察和唯一裁决。[Compose 模拟器订阅验收](test/fixtures/linux-compose-simulator-subscription.mjs)
+
 配置 `worker_runtime` 后，宿主还会在该只读挂载提供 `installation.sock`。套接字只接纳当前准入的 Controller 进程。Controller 在启动时确认宿主安装库身份，按当前服务读取封存收据、清单、文件库存、配置 Schema 和能力模板。安装查询使用独立连接，宿主在处理查询和回复时检查当前进程身份。关闭该连接会触发当前运行代的监督关闭。由调用方提供安装库时，等待宿主的 `close()` 完成再关闭该安装库。[Compose 联调](test/linux-compose.integration.mjs)
 
 已配置上述安装来源及 Controller 配对管理回环的部署支持 `extension-admin --origin https://127.0.0.1:8444 --ca-file /etc/leafseamer/pairing/ca.pem`。命令从私有标准输入管道读取含 `login`、`password`、`operation` 和 `request` 的 JSON。人员需要当前的 `extension.manage` 权限和近期认证。可对已审阅的候选安装执行 `approve`，用 `plan` 固定影响，再提交匹配计划的 `activate` 或 `enable`。收到受理后，用 `start` 提交原 `activation_ref`、宿主分配的 `launch_id` 和专属空组 `containment_ref`，启动保持闭锁。回环 API 的 `lookup-plan` 和 `lookup-activation` 要求在原人员会话使用同一请求标识及当前 `extension.read` 权限。[Compose 联调](test/linux-compose.integration.mjs)

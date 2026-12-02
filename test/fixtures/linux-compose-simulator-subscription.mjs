@@ -44,7 +44,10 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
   },12000,'Compose simulator subscription did not become ready with a trusted clock');
   assert.equal(linked.state,'confirmed');
   await beforeWrite?.();
+  const interruptAck=simulator.interruptPostArmAck;
+  if(interruptAck){assert.ok(simulator.postArmWrite);assert.equal(linked.connection_generation,'1');}
   const publisher=new DatabaseSync(path.join(controller.data_dir,'controller.sqlite'),{readOnly:true,timeout:500});
+  let replayGeneration,restoreNetwork;
   try{
     fs.writeFileSync(simulator.proceed,'');
     await waitFor(()=>{
@@ -63,7 +66,31 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     const replay=await submit();
     assert.equal(replay.status,200,replay.data);
     assert.deepEqual(JSON.parse(replay.data).result,linked);
+    if(interruptAck)restoreNetwork=await interruptAck(waitFor);
     await afterWrite?.();
+    if(interruptAck){
+      const delivery=await waitFor(()=>publisher.prepare(`SELECT d.cursor,a.connection_generation AS ack_generation FROM service_subscription_delivery d
+        JOIN service_subscription_transmitted t USING(subscription_id,cursor)
+        LEFT JOIN service_subscription_delivery_ack a USING(subscription_id,cursor)
+        WHERE d.subscription_id=? AND t.connection_generation=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`)
+        .get(linked.subscription_id,linked.connection_generation),5000,'发布端缺少布防后事件的发送记录');
+      assert.equal(delivery.ack_generation,null);
+      const change={consumer_id,subscription_id:linked.subscription_id,apply_id:linked.apply_id,expected_connection_generation:linked.connection_generation};
+      const replacement=await localRequest(route,'reconnect',change);
+      assert.equal(replacement.status,200,replacement.data);
+      const pending=JSON.parse(replacement.data).result;
+      assert.deepEqual(pending,{...linked,state:'pending',connection_generation:'2',transport_ready:false});
+      await waitFor(async()=>{
+        const response=await submit();
+        assert.equal(response.status,200,response.data);
+        const current=JSON.parse(response.data).result;
+        assert.equal(current.apply_id,linked.apply_id);
+        assert.equal(current.connection_generation,pending.connection_generation);
+        return current.transport_ready;
+      },12000,'布防后重放未取得新代检查点');
+      assert.equal((await localRequest(route,'reconnect',change)).status,409);
+      replayGeneration=pending.connection_generation;
+    }
     if(simulator.postArmWrite)await waitFor(()=>{
       readSimulatorFile(simulator,'result');
       return publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
@@ -76,12 +103,15 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     assert.match(fs.readFileSync(simulator.groupFile+'/cgroup.events','utf8'),/^populated 0$/m);
     assert.equal(publisher.prepare('SELECT count(*) AS n FROM command_settlement').get().n,expectedSettlements);
     return {linked,event,sourceKey:baseline.baseline.origin.source_key,...(simulator.postArmWrite&&{
-      postArm:result.simulatorEvent.postArm,targetDevice:baseline.target_device})};
-  }finally{publisher.close();}
+      postArm:result.simulatorEvent.postArm,targetDevice:baseline.target_device,replayGeneration})};
+  }finally{
+    try{restoreNetwork?.();}
+    finally{publisher.close();}
+  }
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,targetDevice,digest,scheduledDispatch=false,trustedEventTime=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,targetDevice,replayGeneration,digest,scheduledDispatch=false,trustedEventTime=false}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -126,32 +156,54 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     assert.deepEqual(origin.payload.value,{value:29,write_sequence:'3'});
     const inbox=receiver.prepare('SELECT * FROM subscription_reconcile_inbox WHERE apply_id=? AND event_id=?').get(linked.apply_id,origin.event_id);
     assert.deepEqual(JSON.parse(inbox.body_jcs).payload,postArm.event);
+    if(replayGeneration){
+      assert.equal(inbox.connection_generation,linked.connection_generation);
+      assert.equal(inbox.receive_sequence,2);
+      const first=JSON.parse(inbox.observation_jcs);
+      assert.equal(first.delivery_mode,'live');
+      const decisionSet=receiver.prepare('SELECT body_jcs FROM automation_trigger_decision_set WHERE ingest_epoch=? AND receive_sequence=?')
+        .get(inbox.ingest_epoch,inbox.receive_sequence);
+      assert.equal(JSON.parse(decisionSet.body_jcs).first_observation_digest,digest(first));
+      const sent=publisher.prepare(`SELECT connection_generation FROM service_subscription_transmitted
+        WHERE subscription_id=? AND cursor=? ORDER BY CAST(connection_generation AS INTEGER)`).all(linked.subscription_id,inbox.cursor);
+      assert.deepEqual(sent.map(row=>row.connection_generation),[linked.connection_generation,replayGeneration]);
+      const ack=publisher.prepare(`SELECT a.connection_generation,d.body_digest FROM service_subscription_delivery_ack a
+        JOIN service_subscription_delivery d USING(subscription_id,cursor) WHERE a.subscription_id=? AND a.cursor=?`).get(linked.subscription_id,inbox.cursor);
+      assert.equal(ack.connection_generation,replayGeneration);
+      assert.equal(ack.body_digest,inbox.body_digest);
+    }
     const observation=JSON.parse(inbox.observation_jcs);
     assert.equal(observation.age_basis,'trusted_utc',JSON.stringify({source_time:!!observation.source_time_evidence,
       source_reference:!!observation.source_reference_bundle,reason_codes:observation.disposition.reason_codes,trigger_reason:postArmDecision.reason}));
-    const readyRow=publisher.prepare('SELECT body_jcs,body_digest FROM device_initial_ready WHERE ready_id=?').get(postArm.targetReady.id);
-    const {digest:readyDigest,...ready}=JSON.parse(readyRow.body_jcs);
-    assert.equal(readyRow.body_digest,digest(ready));
-    assert.deepEqual(postArm.targetReady,{id:ready.id,revision:ready.revision,digest:readyDigest});
-    assert.equal(readyDigest,readyRow.body_digest);
-    assert.equal(ready.binding.device_id,targetDevice);
-    const {capture_domain,capture_start_tick_ns,capture_end_tick_ns}=observation.source_time_evidence;
-    assert.equal(ready.binding.clock_domain_id,capture_domain.clock_domain_id);
-    assert.equal(ready.binding.descriptor_digest,capture_domain.descriptor_digest);
-    assert.ok(BigInt(ready.selected_tick_ns)<=BigInt(capture_start_tick_ns)&&BigInt(capture_end_tick_ns)<BigInt(ready.expires_tick_ns),
-      '来源事件须在独立目标的就绪期限内采集');
-    const control=publisher.prepare(`SELECT source_id,body_digest,body_jcs FROM control_state_source
-      WHERE device_id=? AND clock_domain_id=? AND observed_tick<=? ORDER BY revision DESC LIMIT 1`)
-      .get(targetDevice,ready.binding.clock_domain_id,capture_end_tick_ns.padStart(20,'0'));
-    assert.equal(control.source_id,ready.control_after_ref.id);
-    assert.equal(control.body_digest,ready.control_after_ref.digest);
-    const {mode,holder,gate_state}=JSON.parse(control.body_jcs);
-    assert.deepEqual([mode,holder,gate_state],['automatic',null,'ready']);
-    const ack=publisher.prepare('SELECT body_jcs,body_digest FROM execution_initial_open_ack WHERE opening_id=?').get(ready.opening_ref.id);
-    const confirmed=JSON.parse(ack.body_jcs);
-    assert.equal(digest(confirmed),ready.confirmation_ref.digest);
-    assert.equal(ack.body_digest,ready.confirmation_ref.digest);
-    assert.equal(confirmed.gate_state,'open_observed');
+    if(replayGeneration){
+      assert.equal(postArm.targetReady,null);
+      const opened=publisher.prepare("SELECT count(*) AS n FROM device_initial_ready WHERE json_extract(body_jcs,'$.binding.device_id')=?").get(targetDevice);
+      assert.equal(opened.n,0);
+    }else{
+      const readyRow=publisher.prepare('SELECT body_jcs,body_digest FROM device_initial_ready WHERE ready_id=?').get(postArm.targetReady.id);
+      const {digest:readyDigest,...ready}=JSON.parse(readyRow.body_jcs);
+      assert.equal(readyRow.body_digest,digest(ready));
+      assert.deepEqual(postArm.targetReady,{id:ready.id,revision:ready.revision,digest:readyDigest});
+      assert.equal(readyDigest,readyRow.body_digest);
+      assert.equal(ready.binding.device_id,targetDevice);
+      const {capture_domain,capture_start_tick_ns,capture_end_tick_ns}=observation.source_time_evidence;
+      assert.equal(ready.binding.clock_domain_id,capture_domain.clock_domain_id);
+      assert.equal(ready.binding.descriptor_digest,capture_domain.descriptor_digest);
+      assert.ok(BigInt(ready.selected_tick_ns)<=BigInt(capture_start_tick_ns)&&BigInt(capture_end_tick_ns)<BigInt(ready.expires_tick_ns),
+        '来源事件须在独立目标的就绪期限内采集');
+      const control=publisher.prepare(`SELECT source_id,body_digest,body_jcs FROM control_state_source
+        WHERE device_id=? AND clock_domain_id=? AND observed_tick<=? ORDER BY revision DESC LIMIT 1`)
+        .get(targetDevice,ready.binding.clock_domain_id,capture_end_tick_ns.padStart(20,'0'));
+      assert.equal(control.source_id,ready.control_after_ref.id);
+      assert.equal(control.body_digest,ready.control_after_ref.digest);
+      const {mode,holder,gate_state}=JSON.parse(control.body_jcs);
+      assert.deepEqual([mode,holder,gate_state],['automatic',null,'ready']);
+      const ack=publisher.prepare('SELECT body_jcs,body_digest FROM execution_initial_open_ack WHERE opening_id=?').get(ready.opening_ref.id);
+      const confirmed=JSON.parse(ack.body_jcs);
+      assert.equal(digest(confirmed),ready.confirmation_ref.digest);
+      assert.equal(ack.body_digest,ready.confirmation_ref.digest);
+      assert.equal(confirmed.gate_state,'open_observed');
+    }
     const saved=receiver.prepare('SELECT body_jcs,body_digest FROM automation_trigger_decision WHERE ingest_epoch=? AND receive_sequence=?')
       .all(inbox.ingest_epoch,inbox.receive_sequence);
     assert.equal(saved.length,1);

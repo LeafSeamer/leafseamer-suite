@@ -29,6 +29,30 @@ function run(program,args,timeout=30000){
 }
 const docker=(...args)=>run('docker',args,90000);
 
+// 只阻断临时 Seamer 容器上已建立的订阅四元组。新连接及授时、鉴权请求仍可通行。
+async function interruptSubscriptionReplies(container,local,peer,waitFor){
+  const pid=docker('inspect','--format','{{.State.Pid}}',container).trim();
+  assert.match(pid,/^[1-9]\d*$/);
+  const namespace='/proc/'+pid+'/ns/net',identity=fs.readlinkSync(namespace);
+  assert.notEqual(identity,fs.readlinkSync('/proc/self/ns/net'));
+  const hex=address=>Buffer.from(address.split('.').map(Number)).reverse().toString('hex').toUpperCase();
+  const target=hex(peer)+':'+(9443).toString(16).toUpperCase();
+  const sockets=()=>fs.readFileSync('/proc/'+pid+'/net/tcp','utf8').trim().split('\n').slice(1)
+    .map(line=>line.trim().split(/\s+/)).filter(row=>row[3]==='01'&&row[1].startsWith(hex(local)+':')&&row[2]===target);
+  const socket=await waitFor(async()=>{
+    const previous=sockets();if(previous.length!==1)return null;
+    await delay(150);
+    const current=sockets();return current.length===1&&previous[0][9]===current[0][9]&&current[0];
+  },5000,'未找到唯一的已建立订阅连接');
+  const port=String(parseInt(socket[1].split(':')[1],16));
+  const rule=['OUTPUT','-p','tcp','-s',local,'--sport',port,'-d',peer,'--dport','9443','-j','DROP'];
+  const fd=fs.openSync(namespace,'r'),selected='/proc/'+process.pid+'/fd/'+fd;
+  const change=action=>run('nsenter',['--net='+selected,'--','iptables-legacy',action,...rule]);
+  try{assert.equal(fs.readlinkSync(selected),identity);change('-I');}
+  catch(error){fs.closeSync(fd);throw error;}
+  return ()=>{try{change('-D');}finally{fs.closeSync(fd);}};
+}
+
 async function startReferenceNTS(t,root,name,{certificate_file,private_key_file}){
   const udp=dgram.createSocket('udp4'),tcp=net.createServer();
   udp.bind(0,'127.0.0.1');tcp.listen(0,'127.0.0.1');
@@ -99,6 +123,8 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const login={login:'compose.fixture',password:'Synthetic-compose-test-password-632'};
   const scheduledDispatch=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULED_DISPATCH==='1';
   const trustedEventTime=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_EVENT_TIME==='1';
+  const interruptPostArmAck=process.env.LEAFSEAMER_TEST_COMPOSE_POST_ARM_ACK_LOSS==='1';
+  assert.ok(!interruptPostArmAck||trustedEventTime&&!scheduledDispatch&&process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1');
   const pairedReference=scheduledDispatch||trustedEventTime;
   const scheduleClockLoss=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_CLOCK_LOSS==='1';
   const scheduledReferenceWithdrawal=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL==='1';
@@ -1157,6 +1183,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
           armPreflight:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_PREFLIGHT==='1',
           armCompletion:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1',scheduledDispatch,trustedEventTime,scheduledReferenceWithdrawal,reconcileScheduledWrite};
         if(trustedEventTime&&paired.armCompletion&&!scheduledDispatch)paired.postArmWrite=fileFor('simulator-armed-write');
+        if(interruptPostArmAck)paired.keepTargetClosed=true;
         const start=fileFor('worker-start'),result=fileFor('worker-result.json');
         fs.writeFileSync(path.join(controller.data_dir,'worker-test.json'),clockValues.canonical({
           policy:pairPlan.bootstrap.controller,launchId,containment,channelDirectory:'/run/leafseamer-worker',data,start,result,intakeRef,paired
@@ -1198,6 +1225,8 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         refreshAuthenticationClocks().catch(error=>{renewalFailure=error;clearInterval(renew);});
       },1200);
       const containers=admin?.containers??outcome.record.detail.runtime_binding.containers;
+      if(interruptPostArmAck&&simulatorFiles)simulatorFiles.interruptPostArmAck=
+        waitFor=>interruptSubscriptionReplies(containers.seamer,seamer.address,controller.address,waitFor);
       return {containers,admissions,inbox:path.join(generationDirectory,'first-pairing'),phase:()=>phase,
         simulator:simulatorFiles,scheduledReferenceWithdrawal,refreshAuthenticationClocks,
         events:role=>docker('logs',containers[role]).split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line)),
@@ -1248,6 +1277,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     if(trustedEventTime&&!scheduledDispatch&&process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1')
       t.diagnostic('布防后收到可信时间事件，未配置年龄策略时记录保护决定、保持布防且没有自动命令');
     if(pairedSimulator)t.diagnostic('同代模拟器来源原件、Seamer 摄取和 Controller 确认已核对');
+    if(interruptPostArmAck)t.diagnostic('布防后事件在原代完成裁决，新代重放同一游标完成确认，保留首次观察和唯一裁决');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_PUBLICATION==='1')t.diagnostic('模拟器定义发布、审批原件和未布防运行已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RUN_APPROVAL==='1')t.diagnostic('模拟器运行的人类审批、Controller 认可和布防前置观察已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_PREFLIGHT==='1')t.diagnostic('受保护资格下的模拟器布防预检已持久记录');

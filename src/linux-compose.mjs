@@ -6,7 +6,7 @@ import {isIP} from 'node:net';
 import {fileURLToPath} from 'node:url';
 import {readDeploymentFile,renderLinuxIngress} from './linux-ingress.mjs';
 import {linuxContainerCgroup} from './linux-cgroup-retirement.mjs';
-import {canonical} from './import-input.mjs';
+import {canonical,digest as canonicalDigest} from './import-input.mjs';
 import {validateLinuxBootstrapPolicy} from './linux-member-bootstrap.mjs';
 
 const runtime='/etc/leafseamer';
@@ -95,6 +95,26 @@ export function verifyLinuxComposeClockInputs(plan){
   }
   return witnesses;
 }
+function verifyEventLimits(approval){
+  const {event_age_limits,max_condition_nodes,policy_ref}=approval;
+  need(Array.isArray(event_age_limits)&&event_age_limits.length>0&&Number.isInteger(max_condition_nodes)&&
+    max_condition_nodes>=1&&max_condition_nodes<=1048576&&
+    canonicalDigest({event_age_limits,max_condition_nodes})===policy_ref.digest,'compose_publication_policy');
+  const sources=new Set();
+  for(const limit of event_age_limits){
+    const ref=limit?.registration_ref;
+    need(fields(limit,'authority_id,capture_semantics,max_age_ms,registration_ref')&&typeof limit.authority_id==='string'&&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$(?![\s\S])/.test(limit.authority_id)&&
+      fields(ref,'digest,id,revision')&&typeof ref.id==='string'&&/^[A-Za-z0-9_.:-]{1,128}$(?![\s\S])/.test(ref.id)&&
+      typeof ref.revision==='string'&&/^(0|[1-9][0-9]{0,19})$(?![\s\S])/.test(ref.revision)&&
+      typeof ref.digest==='string'&&/^sha256:[0-9a-f]{64}$(?![\s\S])/.test(ref.digest)&&
+      ['event_occurrence','sampled_observation'].includes(limit.capture_semantics)&&
+      Number.isSafeInteger(limit.max_age_ms)&&limit.max_age_ms>=0,'compose_publication_policy');
+    const key=canonical([limit.authority_id,limit.registration_ref]);
+    need(!sources.has(key),'compose_publication_policy');
+    sources.add(key);
+  }
+}
 export function verifyLinuxComposePairingInputs(plan,excluded=[]){
   if(!Object.hasOwn(plan,'pairing'))return null;
   need(process.platform==='linux'&&process.geteuid()===0&&plan.cgroup?.namespace==='private'&&
@@ -162,6 +182,7 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
           approval.policy_ref?.kind==='policy'&&fields(target,'authority_service_id,database_instance_id')&&
           target.authority_service_id===scope.service_id&&target.database_instance_id===scope.database_instance_id&&
           bytes.equals(Buffer.from(canonical(approval))),'compose_publication_policy');
+        if(approval.format==='leafseamer.publication-policy-approval/2')verifyEventLimits(approval);
       }
       referenced.add(name);
     }

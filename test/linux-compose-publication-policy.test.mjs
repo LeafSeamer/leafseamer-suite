@@ -61,6 +61,20 @@ test('Compose 在部署前核对已固定的发布批准及其 Seamer 实例',{
     const approval={format:'leafseamer.publication-policy-approval/'+version,policy_ref,not_before_ns:'1',expires_ns:'2',...(version===2&&limits)};
     install(canonical(approval));
     assert.ok(check().seamer['publication.json']);
+    if(version===2){
+      install(canonical({...approval,max_condition_nodes:9}));
+      assert.throws(check,{code:'compose_publication_policy'});
+      const [limit]=limits.event_age_limits;
+      for(const invalid of [{...limits,event_age_limits:[]},{...limits,event_age_limits:[limit,limit]},
+        {...limits,max_condition_nodes:1048577},{...limits,event_age_limits:[{...limit,max_age_ms:-1}]},
+        {...limits,event_age_limits:[{...limit,capture_semantics:'unknown'}]},
+        {...limits,event_age_limits:[{...limit,authority_id:'other'}]},
+        ...[{id:' '},{revision:1},{digest:'invalid'}].map(change=>({...limits,event_age_limits:[{
+          ...limit,registration_ref:{...limit.registration_ref,...change}}]}))]){
+        install(canonical({...approval,...invalid,policy_ref:{...policy_ref,digest:digest(invalid)}}));
+        assert.throws(check,{code:'compose_publication_policy'});
+      }
+    }
     for(const key of Object.keys(scope)){
       install(canonical({...approval,policy_ref:{...policy_ref,scope:{...scope,[key]:randomUUID()}}}));
       assert.throws(check,{code:'compose_publication_policy'});

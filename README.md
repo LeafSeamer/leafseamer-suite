@@ -421,7 +421,7 @@ Windows OBS 只读集成用例需要将 `LEAFSEAMER_OBS_PORTABLE_TEST_ROOT` 指�
 
 使用 `npm run build -- --sqlite-snapshot --backup-crypto` 构建快照与归档制品。Linux x64 使用 `cc`，Windows x64 使用 Zig 0.15.2，可通过 `LEAFSEAMER_SNAPSHOT_ZIG` 指定其绝对路径。构建从已锁定的 `better-sqlite3` 包取得 SQLite 3.53.4 源码，并核对源码摘要。
 
-本机维护调用方可从 `@leafseamer/suite/sqlite-snapshot` 导入 `stageSQLiteSnapshot({sourceDirectory, stagingDirectory, operationId, scope})`。调用方配置受保护的源目录和本次独占暂存目录。`scope` 绑定 `authority`、`service_id`、`database_instance_id`、`request_epoch`、`schema_revision` 和 `control_epoch`，Seamer 的最后一项为 `null`。仅打开该权威对应的 WAL 业务库。允许共享读取的 Controller 可在线复制，独占连接需先关闭写入者。
+本机维护调用方可从 `@leafseamer/suite/sqlite-snapshot` 导入 `stageSQLiteSnapshot({sourceDirectory, stagingDirectory, operationId, scope})`。调用方配置受保护的源目录和本次独占暂存目录。`scope` 绑定 `authority`、`service_id`、`database_instance_id`、`request_epoch`、`schema_revision` 和 `control_epoch`，Seamer 的最后一项为 `null`。复制程序只读打开对应的 WAL 业务库。允许共享读取的 Controller 和使用当前服务程序的 Schema 48 Seamer 都可在运行时备份。使用独占业务连接的旧版本需要安排停机备份。
 
 成功返回 `staged`、操作标识、库身份、引擎、字节数和 SHA-256。单文件副本位于 `snapshot.partial/data.sqlite`，可作为受限 TAR 的数据库成员。快照执行 SQLite Online Backup，核验身份、结构完整性和外键。维护调用方负责业务不变量核验、账本与归档发布。整组恢复仍以经核准的激活计划为准。 [SQLite Online Backup](https://www.sqlite.org/c3ref/backup_finish.html)
 

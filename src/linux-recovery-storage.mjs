@@ -22,11 +22,13 @@ export function inspectLinuxRecoveryStorage(root,{member,spec},running=false){
   if(running){
     for(const ending of ['-wal','-shm','-journal'])allowed.add(name+ending);
     if(spec.role==='controller')for(const ending of ['','-journal','-wal','-shm'])allowed.add(name+'.owner'+ending);
+    if(spec.role==='seamer')allowed.add(name+'.owner');
   }
   for(const entry of readdirSync(directory)){
     if(entry===name)continue;
     const file=lstatSync(path.join(directory,entry),{bigint:true});
     need(allowed.has(entry)&&owned(file)&&file.isFile()&&file.nlink===1n&&(file.mode&0o022n)===0n,'linux_recovery_data');
+    if(spec.role==='seamer'&&entry===name+'.owner')need(file.size===0n&&(file.mode&0o7777n)===0o600n,'linux_recovery_data');
   }
   need(stat.isFile()&&stat.nlink===1n&&owned(stat)&&(stat.mode&0o7777n)===0o600n,'linux_recovery_data');
   return {binding:{directory:identity(folder),database:identity(stat)},stat};

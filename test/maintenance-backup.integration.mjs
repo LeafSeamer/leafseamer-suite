@@ -304,6 +304,60 @@ const distributionDirectories={
   seamer:process.env.LEAFSEAMER_TEST_BACKUP_SEAMER_DIST
 };
 
+test('copies and verifies a live Seamer while its writer records a new watermark',{
+  skip:!distributionDirectories.seamer,timeout:60000
+},async t=>{
+  const f=await fixture(t);
+  f.store.enableBackupMaintenance();
+  const ledger=f.store.enableBackupPublication(),directory=distributionDirectories.seamer;
+  const storage=await import(pathToFileURL(path.join(directory,'storage.mjs')));
+  const source=path.join(f.source,'seamer');
+  storage.initializeStorage(source);
+  const state=storage.migrateStorage(source,'48');
+  const scope={authority:'seamer',service_id:state.service_id,database_instance_id:state.database_instance_id,
+    request_epoch:state.request_epoch,control_epoch:null,schema_revision:state.schema_revision};
+  // Leave free pages in the temporary database so the copy spans several batches.
+  const prepare=new DatabaseSync(path.join(source,'seamer.sqlite'));
+  try{prepare.exec('CREATE TABLE backup_padding(b); INSERT INTO backup_padding VALUES(zeroblob(33554432)); DROP TABLE backup_padding');}
+  finally{prepare.close();}
+  const runtime=storage.openStorage(source);
+  try{
+    if(process.platform==='linux'){
+      const {inspectLinuxRecoveryStorage}=await import('../dist/linux-recovery-storage.mjs');
+      inspectLinuxRecoveryStorage(f.source,{member:{directory_name:'seamer'},spec:{role:'seamer',uid:process.getuid(),gid:process.getgid()}},true);
+    }
+    const {operation}=f.request(ledger,'live-seamer',{target_service_scopes:[scope]});
+    const id=operation.operation_id,[target]=ledger.snapshots(id);
+    const copy=path.join(f.root,'staging','backup-'+id,target.backup_operation_id,'snapshot.partial','data.sqlite');
+    const job=ledger.collectSnapshots(id,operation.revision,{authorize,sourceDirectory:()=>source});
+    try{
+      const deadline=performance.now()+10000;
+      while(!await fs.stat(copy+'-journal').then(stat=>stat.size>0,error=>{
+        if(error.code==='ENOENT')return false;
+        throw error;
+      })){
+        assert.equal(ledger.get(id).step,'snapshotting');
+        assert.ok(performance.now()<deadline,'native backup did not begin writing');
+        await delay(5);
+      }
+      const issuer={service_id:'controller.fixture',issuer_id:'issuer.fixture',issuer_epoch:'epoch.fixture'};
+      const revision=runtime.identityWatermarks.observe({issuer,revision:'2',snapshot_id:'snapshot.fixture',
+        snapshot_digest:digest('snapshot'),issuer_boot_id:'boot.fixture',pairing_ref:{id:'pair.fixture',revision:'1',digest:digest('pair')}});
+      assert.equal(revision,'2');
+      const result=await job;
+      assert.equal(result.step,'snapshots_staged');
+      const manifest=await fs.readFile(path.join(directory,'build-manifest.json'));
+      const distributions={seamer:{directory,manifest_sha256:'sha256:'+crypto.createHash('sha256').update(manifest).digest('hex')}};
+      const {reports}=await ledger.verifySnapshots(id,result.revision,distributions,authorize);
+      assert.deepEqual(JSON.parse(reports[0].text).scope,scope);
+      const db=new DatabaseSync(copy,{readOnly:true});
+      try{assert.equal(db.prepare('SELECT state FROM service_boot WHERE service_boot_id=?').get(runtime.serviceBootId).state,'started');}
+      finally{db.close();}
+      assert.equal(runtime.identityWatermarks.current(issuer),'2');
+    }finally{await job;}
+  }finally{runtime.close();}
+});
+
 function writeDeploymentFixture(root,scopes){
   const roleNames=['controller','seamer'],generation_id=crypto.randomUUID(),driver='cgroupfs';
   const intent={generation_id,driver,compose_digest:digest('fixture compose'),

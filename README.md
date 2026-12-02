@@ -429,7 +429,7 @@ Windows OBS 只读集成用例需要将 `LEAFSEAMER_OBS_PORTABLE_TEST_ROOT` 指�
 
 可信本机安装代码在持有 `openInstallationStore` 的独占写入连接时，可显式调用 `enableBackupMaintenance()` 安装账本 Schema 2。既有安装身份、标记及数据行保持原值。普通打开旧库时仍使用 Schema 1。后续打开 Schema 2 通过 `backupMaintenance()` 取得备份操作入口。
 
-调用方先登记固定计划，再按完整请求 Key 提交。`lookup` 查回原任务及修订。维护态与 L3 请求需先由本机审批绑定原计划摘要和部署代，再以当前修订调用 `collectSnapshots`。该入口核对当前授权和部署代，逐库写入真实快照回执。已知中断可在当前复制退出后取消。重开时，未确认已退出的复制会进入 `indeterminate`，并占用复制槽直到有独立的退役证明。暂存快照与 `snapshots_staged` 回执供后续归档发布流程采用。
+调用方先登记固定计划，再按完整请求 Key 提交。`lookup` 查回原任务及修订。维护态与 L3 请求需先由本机审批绑定原计划摘要和部署代，再以当前修订调用 `collectSnapshots`。该入口核对当前授权和部署代，逐库写入真实快照回执。复制期间调用 `cancel` 后，账本先记录 `cancel_requested`，随后停止当前复制，等待辅助进程退出并清除该库未入账的临时副本。用 `lookup` 查询最终的 `cancelled` 回执。已入账的库快照保留。清理结果无法确认，或重开时无法确认复制已退出，任务会进入 `indeterminate` 并占用复制槽。整组暂存成功后，`snapshots_staged` 回执供归档发布流程采用。
 
 这些接口面向可信本机维护代码。调用方从当前安装权威取得部署代、权限、源目录和受保护的服务安装制品，并负责核对归档覆盖范围。
 

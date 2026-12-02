@@ -47,6 +47,7 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
   const runtime = crypto.randomUUID();
   const installation = {installation_id:identity.host_installation_id, installation_epoch:identity.installation_epoch};
   let active = 0;
+  let snapshotCopy = null;
   let restore=restoreEnabled?buildRestore():null;
 
   function key(value) {
@@ -215,6 +216,8 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
     });
     if(!claimed.targets.length) return transact(()=>view(current(operationId)));
     active++;
+    const controller = new AbortController();
+    snapshotCopy = {operationId,controller};
     try {
       const targetRoot = path.join(staging,'backup-'+operationId);
       await fs.mkdir(targetRoot,{mode:0o700});
@@ -231,11 +234,19 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
           return null;
         });
         if(cancelled) return cancelled;
-        const result = await stageSQLiteSnapshot({sourceDirectory:source,stagingDirectory:folder,operationId:target.backup_operation_id,scope});
+        const result = await stageSQLiteSnapshot({sourceDirectory:source,stagingDirectory:folder,
+          operationId:target.backup_operation_id,scope,signal:controller.signal});
+        if(controller.signal.aborted){
+          try {
+            await fs.unlink(result.path);
+            await fs.rmdir(path.dirname(result.path));
+          } catch(cause) { throw new Error('snapshot_cleanup_unconfirmed',{cause}); }
+          controller.signal.throwIfAborted();
+        }
         const final = transact(()=>{
           const row = current(operationId);
           need(row.phase==='running' && row.step==='snapshotting' && row.runtime_id===runtime,'backup_operation_phase');
-          if(row.cancel_requested) return finish(row,'cancelled','stopped','backup_cancelled');
+          need(!row.cancel_requested,'backup_operation_phase');
           authorized(authorize,'adopt_snapshot',row.key,row.plan,row);
           const {path:output,...receipt} = result;
           need(output===path.join(folder,'snapshot.partial','data.sqlite') && receipt.state==='staged' &&
@@ -255,10 +266,12 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
       return transact(()=>{
         const row = current(operationId);
         need(row.phase==='running' && row.runtime_id===runtime,'backup_operation_phase');
+        if(error?.message==='snapshot_cleanup_unconfirmed')
+          return finish(row,'indeterminate','stopped','backup_helper_unconfirmed');
         return row.cancel_requested ? finish(row,'cancelled','stopped','backup_cancelled') :
           finish(row,'failed','stopped',error?.code==='backup_generation_conflict' ? error.code : 'backup_snapshot_failed');
       });
-    } finally { active--; }
+    } finally { snapshotCopy=null; active--; }
   }
 
   function recordArchiveResult(operationId,state,body){
@@ -444,7 +457,7 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
       });
     },
     cancel(operationId,revision,authority){
-      return transact(()=>{
+      const result = transact(()=>{
         const row = expect(operationId,revision);
         authorized(authority,'cancel',row.key,row.plan,row);
         const pending=publication(operationId);
@@ -463,6 +476,8 @@ export function backupMaintenance({db, transact, rows, decode, identity, staging
         }
         return view(current(operationId));
       });
+      if(result.cancel_requested && snapshotCopy?.operationId===operationId) snapshotCopy.controller.abort();
+      return result;
     },
     collectSnapshots:collect,
     verifySnapshots,

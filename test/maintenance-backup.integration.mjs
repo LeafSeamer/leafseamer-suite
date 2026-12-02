@@ -153,6 +153,43 @@ test('defers cancellation to a safe snapshot boundary and checks generation agai
   assert.equal(ledger.snapshots(second.operation.operation_id)[0].receipt,null);
 });
 
+test('cancels an active native copy and removes the unadopted plaintext before recording cancellation', async t=>{
+  const f = await fixture(t), ledger = f.store.enableBackupMaintenance();
+  const writer = new DatabaseSync(path.join(f.source,'controller.sqlite'));
+  try { writer.exec("INSERT INTO fixture VALUES(zeroblob(33554432))"); }
+  finally { writer.close(); }
+  const {input,operation} = f.request(ledger,'cancel-copy');
+  const id = operation.operation_id;
+  const [target] = ledger.snapshots(id);
+  const partial = path.join(f.root,'staging','backup-'+id,target.backup_operation_id,'snapshot.partial');
+  const copying = ledger.collectSnapshots(id,operation.revision,{authorize,sourceDirectory:()=>f.source});
+  try {
+    // Only the native SQLite writer creates the rollback journal.
+    const journal = path.join(partial,'data.sqlite-journal');
+    const deadline = performance.now()+10000;
+    while(!await fs.stat(journal).then(stat=>stat.size>0,error=>{
+      if(error.code==='ENOENT') return false;
+      throw error;
+    })){
+      assert.equal(ledger.get(id).step,'snapshotting');
+      assert.ok(performance.now()<deadline,'native writer did not open its journal');
+      await delay(5);
+    }
+    const running = ledger.get(id);
+    assert.throws(()=>ledger.cancel(id,running.revision,()=>({allowed:false,generation})),{code:'backup_not_authorized'});
+    const requested = ledger.cancel(id,running.revision,authorize);
+    assert.equal(requested.cancel_requested,true);
+    assert.equal(requested.phase,'running');
+    const stopped = await copying;
+    assert.equal(stopped.phase,'cancelled');
+    assert.equal(stopped.reason_code,'backup_cancelled');
+    await assert.rejects(fs.stat(partial),{code:'ENOENT'});
+    const reopened = f.reopen().backupMaintenance();
+    assert.deepEqual(reopened.lookup(input.request_key),stopped);
+    assert.equal(reopened.snapshots(id)[0].receipt,null);
+  } finally { await copying; }
+});
+
 test('missing second target retains the first snapshot without sealing the set', async t=>{
   const f = await fixture(t), ledger = f.store.enableBackupMaintenance();
   const missing = {...f.scope,database_instance_id:crypto.randomUUID()};

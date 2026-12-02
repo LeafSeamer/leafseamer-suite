@@ -98,13 +98,15 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const range='10.234.'+crypto.randomInt(1,255);
   const login={login:'compose.fixture',password:'Synthetic-compose-test-password-632'};
   const scheduledDispatch=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULED_DISPATCH==='1';
+  const trustedEventTime=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_EVENT_TIME==='1';
+  const pairedReference=scheduledDispatch||trustedEventTime;
   const scheduleClockLoss=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_CLOCK_LOSS==='1';
   const scheduledReferenceWithdrawal=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL==='1';
   const reconcileScheduledWrite=process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RECOVERY_RECONCILIATION==='1';
   const scheduleVariants=[scheduleClockLoss,scheduledReferenceWithdrawal,reconcileScheduledWrite].filter(Boolean).length;
   assert.ok(scheduleVariants===0||scheduleVariants===1&&scheduledDispatch);
   const referenceImage=process.env.LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER;
-  const referenceExecutable=scheduledDispatch?undefined:referenceImage,legacyReference={};
+  const referenceExecutable=pairedReference?undefined:referenceImage,legacyReference={};
   let enrollment;
   function certificates(role,serverName,loopback=false){
     const certificate_file=path.join(root,role+'.pem'),private_key_file=path.join(root,role+'.key');
@@ -127,14 +129,14 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     if(role==='controller'){
       const config=path.join(root,'controller-init.json');
       fs.writeFileSync(config,JSON.stringify({package_root:'/opt/leafseamer',data_dir:'/var/lib/leafseamer',login,
-        ...((referenceExecutable||scheduledDispatch)&&{storage_revision:scheduledDispatch?113:109})}),{mode:0o600});owned(config);
+        ...((referenceExecutable||pairedReference)&&{storage_revision:pairedReference?113:109})}),{mode:0o600});owned(config);
       const seed=bootstrap(role,data_dir,['--mount','type=bind,source='+file('./fixtures/linux-ingress-service.mjs')+',target=/tmp/seed.mjs,readonly',
         '--mount','type=bind,source='+config+',target=/tmp/config.json,readonly'],['/tmp/seed.mjs','/tmp/config.json']);
       enrollment=JSON.parse(seed);
       identity=enrollment.identity;
     }else{
       identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
-      const revision=reconcileScheduledWrite?'47':scheduledDispatch?'39':'33';
+      const revision=reconcileScheduledWrite?'47':pairedReference?'39':'33';
       bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',revision]);
       if(reconcileScheduledWrite){
         const db=new DatabaseSync(path.join(data_dir,'seamer.sqlite'));
@@ -208,10 +210,10 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   assert.ok(!captureNTS||captureTest);
   assert.ok(!recoverReference||captureNTS&&qualifyReference);
   assert.ok(!switchReference||recoverReference);
-  assert.ok(!scheduledDispatch||supervised&&referenceImage&&chronyFile&&!captureTest&&!recoverReference);
-  if(captureTest||scheduledDispatch){
+  assert.ok(!pairedReference||supervised&&referenceImage&&chronyFile&&!captureTest&&!recoverReference);
+  if(captureTest||pairedReference){
     let network;
-    if(captureNTS||scheduledDispatch){
+    if(captureNTS||pairedReference){
       const name='reference-nts.fixture.invalid';
       ntsServer=await startReferenceNTS(t,root,name,certificates('reference-nts',name));
       network=ntsServer.network;
@@ -243,9 +245,9 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       fs.mkdirSync(directory,{mode:0o750});fs.chownSync(directory,0,scope.gid);
       captureKeys[role]=key;
       const original=label=>({id:crypto.randomUUID(),revision:'1',digest:'sha256:'+hash('compose-reference:'+label)});
-      const qualified=qualifyReference||scheduledDispatch?{utc_mode:'normal_utc_no_smear',elapsed_error_ppm:100,span_quantization_ns:'1000',
+      const qualified=qualifyReference||pairedReference?{utc_mode:'normal_utc_no_smear',elapsed_error_ppm:100,span_quantization_ns:'1000',
         t2_error_ns:'20000000',t3_error_ns:'20000000',tref_error_ns:'20000000',
-        max_upstream_age_ns:scheduledDispatch?'120000000000':'60000000000',max_half_width_ns:'500000000',
+        max_upstream_age_ns:pairedReference?'120000000000':'60000000000',max_half_width_ns:'500000000',
         independent_source_ref:independentSources[role]=original(role+'-chrony'),monitoring_ref:original('loopback-monitoring'),
         platform_qualification_ref:original('vm-clock-boottime'),source_provenance_ref:original('loopback-server'),
         leap_schedule:{bulletin_ref:original('isolated-test-leap-window'),events:[],valid_from_ns:String(now-60000000000n),
@@ -253,7 +255,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       const approval=canonical({format:'leafseamer-linux-reference-capture-approval/'+(qualified?'2':'1'),
         scope:{service_id:scope.service_id,database_instance_id:scope.database_instance_id},
         provider_digest:plan.reference_providers.image.sha256,approval_id:crypto.randomUUID(),approval_revision:'1',network,
-        archive_budget_bytes:scheduledDispatch?917504:captureNTS?458752:65536,capture_key_id:crypto.randomUUID(),
+        archive_budget_bytes:pairedReference?917504:captureNTS?458752:65536,capture_key_id:crypto.randomUUID(),
         not_before_ns:String(now-60000000000n),expires_ns:String(now+180000000000n),
         ...(qualified&&{reference:qualified})});
       for(const [name,bytes] of [['approval.json',approval],['capture.key',key]]){
@@ -262,15 +264,15 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       return [role,{directory,approval_sha256:'sha256:'+hash(approval)}];
     }));
   }
-  const scheduledReference=scheduledDispatch?plan.reference_providers:null;
-  if(scheduledReference)delete plan.reference_providers;
+  const pairingReference=pairedReference?plan.reference_providers:null;
+  if(pairingReference)delete plan.reference_providers;
   const pairingTest=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING==='1';
   const restartPairing=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART==='1';
   const pairedSimulator=process.env.LEAFSEAMER_TEST_COMPOSE_PAIRED_SIMULATOR==='1';
   assert.ok(!pairingTest||chronyFile);
   assert.ok(!restartPairing||pairingTest&&!pairedSimulator);
   assert.ok(!pairedSimulator||pairingTest&&workerControl&&process.env.LEAFSEAMER_COMPOSE_WORKER_FIXTURE_IMAGE);
-  assert.ok(!scheduledDispatch||pairedSimulator);
+  assert.ok(!pairedReference||pairedSimulator);
   assert.ok(!process.env.LEAFSEAMER_TEST_COMPOSE_BROWSER||pairingTest);
   assert.ok(process.env.LEAFSEAMER_TEST_COMPOSE_PUBLICATION!=='1'||pairingTest);
   const clocks={};
@@ -545,11 +547,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     const {runtime_profile_ref,native_artifact_ref,health_profile_ref,system_time_source_ref,environment_approval_ref}=policy;
     clock.runtime=seal({id:crypto.randomUUID(),revision:'1',service_id,service_boot_id,clock_domain_id,descriptor_digest,
       policy_ref:ref(policy),runtime_profile_ref,native_artifact_ref,environment_approval_ref,
-      continuity,native_binary_digest,valid_before_tick_ns:String(source.tick()+(scheduledDispatch?120000000000n:60000000000n))});
+      continuity,native_binary_digest,valid_before_tick_ns:String(source.tick()+(pairedReference?120000000000n:60000000000n))});
     const profile=path.join(admin,'profile.json'),statement=path.join(admin,'statement.json'),signed=path.join(admin,'evidence.json');
     fs.writeFileSync(profile,canonical({format:'leafseamer.authentication-clock-signing-profile/2',service_id,database_instance_id,
       policy_digest:policy.digest,native_binary_digest,private_key_file:privateFile,evidence_file:signed,chrony}),{mode:0o600});
-    const healthLifetime=scheduledDispatch?BigInt(policy.sample_ttl_ns):4600000000n;
+    const healthLifetime=pairedReference?BigInt(policy.sample_ttl_ns):4600000000n;
     clock.publish=async()=>{
       const health=seal({id:crypto.randomUUID(),revision:'1',service_id,service_boot_id,clock_domain_id,runtime_ref:ref(clock.runtime),
         policy_ref:ref(policy),health_profile_ref,system_time_source_ref,environment_approval_ref,state:'synchronized',holdover_ref:null,
@@ -607,7 +609,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       await delay(500);
       assert.equal(countCaptures(),3);
     }
-    if(scheduledDispatch){
+    if(pairedReference){
       for(const role of ['controller','seamer'])await clocks[role].publish();
       await delay(850);
       for(const role of ['controller','seamer'])state(role,'available','verified');
@@ -777,7 +779,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         const history=db.prepare('SELECT DISTINCT health_digest FROM authentication_clock_acquisition WHERE service_boot_id=? AND clock_domain_id=?').all(...args);
         assert.ok(history.length>=2,role+' did not persist a renewal');
         const faults=db.prepare('SELECT count(*) AS count FROM authentication_clock_fault WHERE service_boot_id=? AND clock_domain_id=?').get(...args);
-        assert.equal(faults.count,!scheduledDispatch&&role==='controller'?1:0);
+        assert.equal(faults.count,!pairedReference&&role==='controller'?1:0);
       }
     }finally{db.close();}
   }
@@ -904,7 +906,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   assert.equal(compose('ps','--all','--quiet').trim(),'');
   created=false;
   delete plan.reference_providers;
-  if(process.env.LEAFSEAMER_COMPOSE_WORKER_FIXTURE_IMAGE&&!scheduledDispatch){
+  if(process.env.LEAFSEAMER_COMPOSE_WORKER_FIXTURE_IMAGE&&!pairedReference){
     assert.ok(workerControl);
     managedHost.close();managedHost=null;
     const fixtureImage=process.env.LEAFSEAMER_COMPOSE_WORKER_FIXTURE_IMAGE;
@@ -1135,10 +1137,10 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     async function launch(pairing){
       const id=crypto.randomUUID(),generationDirectory=path.join(root,id);
       fs.writeFileSync(planPath,JSON.stringify({...pairPlan,pairing,cgroup:{...plan.cgroup,generation_id:id},
-        ...(scheduledReference&&{reference_providers:scheduledReference}),
+        ...(pairingReference&&{reference_providers:pairingReference}),
         ...(pairingWorkerRuntime&&{worker_runtime:pairingWorkerRuntime})}));
       run(process.execPath,[...generate.slice(0,-1),generationDirectory]);
-      await prepareParents(id,!!scheduledReference);
+      await prepareParents(id,!!pairingReference);
       let simulatorFiles=null;
       if(simulator){
         const {linuxContainerCgroup}=await import('../dist/linux-cgroup-retirement.mjs');
@@ -1153,7 +1155,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         const paired={login,ready:fileFor('simulator-ready.json'),proceed:fileFor('simulator-write'),finish:fileFor('simulator-finish'),
           runApproval:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RUN_APPROVAL==='1',
           armPreflight:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_PREFLIGHT==='1',
-          armCompletion:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1',scheduledDispatch,scheduledReferenceWithdrawal,reconcileScheduledWrite};
+          armCompletion:process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_ARM_COMPLETION==='1',scheduledDispatch,trustedEventTime,scheduledReferenceWithdrawal,reconcileScheduledWrite};
         const start=fileFor('worker-start'),result=fileFor('worker-result.json');
         fs.writeFileSync(path.join(controller.data_dir,'worker-test.json'),clockValues.canonical({
           policy:pairPlan.bootstrap.controller,launchId,containment,channelDirectory:'/run/leafseamer-worker',data,start,result,intakeRef,paired
@@ -1195,7 +1197,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         simulator:simulatorFiles,scheduledReferenceWithdrawal,
         events:role=>docker('logs',containers[role]).split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line)),
         ...(scheduleClockLoss&&{withdrawSeamerReference(){
-          const {directory}=scheduledReference.capture.seamer;
+          const {directory}=pairingReference.capture.seamer;
           const approval=path.join(directory,'approval.json'),withdrawn=path.join(directory,'withdrawn.json');
           assert.equal(fs.existsSync(withdrawn),false);
           fs.renameSync(approval,withdrawn);
@@ -1231,12 +1233,13 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       };
     }
     await completeLinuxComposeFirstPairing({root,plan:pairPlan,enrollment,login,clockValues,launch,send,selection:manifest.selection,verifyBrowser,
-      verifyLocalExtension:!!pairingWorkerRuntime&&!pairedSimulator,pairedSimulator,scheduledDispatch,reconcileScheduledWrite,restartPairing});
+      verifyLocalExtension:!!pairingWorkerRuntime&&!pairedSimulator,pairedSimulator,scheduledDispatch,trustedEventTime,reconcileScheduledWrite,restartPairing});
     if(restartPairing)t.diagnostic('Suite 命令正常启停并查询两代状态，拒绝错制品和重复启动，原配对与草稿读回一致');
     if(reconcileScheduledWrite)t.diagnostic('Linux 模拟器定时写入后的恢复结算已落库，原有写入只执行一次');
     else if(scheduledDispatch&&!scheduleClockLoss&&!scheduledReferenceWithdrawal)t.diagnostic('Linux 模拟器定时写入、实际效果和运行活动槽释放已核对');
     if(scheduledReferenceWithdrawal)t.diagnostic('Linux 定时派发写前撤回，实际停发及两端持久结果已核对');
     if(scheduleClockLoss)t.diagnostic('Seamer 授时失效后原场次持久停发，恢复审批文件后未补发');
+    if(trustedEventTime)t.diagnostic('已核对模拟器来源时间、接收端参考原件和首次接收年龄区间');
     if(pairedSimulator)t.diagnostic('同代模拟器来源原件、Seamer 摄取和 Controller 确认已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_PUBLICATION==='1')t.diagnostic('模拟器定义发布、审批原件和未布防运行已核对');
     if(process.env.LEAFSEAMER_TEST_COMPOSE_SIMULATOR_RUN_APPROVAL==='1')t.diagnostic('模拟器运行的人类审批、Controller 认可和布防前置观察已核对');

@@ -74,7 +74,7 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,scheduledDispatch=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,scheduledDispatch=false,trustedEventTime=false}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -88,7 +88,23 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
   assert.equal(consumed.receiver_boot_id,receipt.service_boot_id);
   assert.equal(consumed.receive_sequence,1);
   assert.equal(observation.delivery_mode,'live');
-  if(scheduledDispatch)assert.ok(['trusted_utc','unproven'].includes(observation.age_basis));
+  if(trustedEventTime){
+    assert.equal(observation.age_basis,'trusted_utc',JSON.stringify(observation.disposition.reason_codes));
+    const age=observation.age_evidence,source=observation.source_time_evidence;
+    const record=publisher.prepare('SELECT body_jcs FROM device_source_event_outbox WHERE record_id=?').get(event.origin.source_time_ref.object_id);
+    assert.deepEqual(JSON.parse(record.body_jcs).source_time_evidence,source);
+    assert.deepEqual(age.source_time_ref,event.origin.source_time_ref);
+    assert.equal(age.origin_digest,event.origin_digest);
+    assert.deepEqual(age.source_reference_context_ref,source.reference_context_ref);
+    assert.equal(age.source_reference_context_ref.digest,observation.source_reference_bundle.bundle_digest);
+    assert.equal(age.receiver_reference_context_ref.digest,observation.receiver_reference.bundle.bundle_digest);
+    assert.notDeepEqual(age.receiver_reference_context_ref,age.source_reference_context_ref);
+    assert.deepEqual(age.receiver_domain,observation.receiver_reference.bundle.anchor.binding.domain);
+    assert.equal(age.receiver_domain.authority_service_id,receipt.scope.authority_service_id);
+    assert.equal(age.receiver_domain.database_instance_id,receipt.scope.database_instance_id);
+    assert.equal(age.first_receive_tick_ns,observation.received_tick_ns);
+    assert.ok(Number.isSafeInteger(age.lower_age_ms)&&Number.isSafeInteger(age.upper_age_ms)&&age.lower_age_ms>=0&&age.upper_age_ms>=age.lower_age_ms);
+  }else if(scheduledDispatch)assert.ok(['trusted_utc','unproven'].includes(observation.age_basis));
   else assert.equal(observation.age_basis,'unproven');
   assert.equal(observation.disposition.state,'observed_only');
   const acknowledged=publisher.prepare(`SELECT d.body_digest,a.connection_generation FROM service_subscription_delivery d

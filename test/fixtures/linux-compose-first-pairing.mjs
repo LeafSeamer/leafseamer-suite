@@ -22,7 +22,7 @@ const node='/usr/local/bin/node',cli='/opt/leafseamer/dist/cli.mjs',loopback='ht
 const permissions=['auth.manage','auth.read'];
 
 export async function completeLinuxComposeFirstPairing({root,plan,enrollment,login,clockValues,launch,send,selection,verifyBrowser=null,
-  verifyLocalExtension=false,pairedSimulator=false,scheduledDispatch=false,reconcileScheduledWrite=false,restartPairing=false}){
+  verifyLocalExtension=false,pairedSimulator=false,trustedEventTime=false,scheduledDispatch=false,reconcileScheduledWrite=false,restartPairing=false}){
   const {canonical,digest}=clockValues;
   const {controller,seamer}=plan,{principal_id,issuer_id,issuer_epoch}=enrollment;
   const certificates=path.join(root,'pairing-certificates');
@@ -132,6 +132,10 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
   const verifySourceSubscription=pairedSimulator||process.env.LEAFSEAMER_TEST_COMPOSE_SOURCE_SUBSCRIPTION==='1';
   if(verifySourceSubscription)localParty.permissions.push('event.internal.subscribe');
   if(simulatorPublication)localParty.permissions.push('automation.bindings.read','events.internal.read');
+  if(trustedEventTime){
+    localParty.permissions.push('clock.internal.read');
+    if(!simulatorPublication)localParty.permissions.push('events.internal.read');
+  }
   if(simulatorRunApproval)localParty.permissions.push('automation.prepare','automation.prepare.read');
   if(reconcileScheduledWrite)localParty.permissions.push('automation.protect');
   localParty.permissions.sort();
@@ -504,7 +508,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.deepEqual(saved.sort(),[originalDraft.definition_id,secondDraft.definition_id].sort());
       assert.equal(store.prepare('SELECT count(*) AS n FROM definition_identity').get().n,2+Number(!!browserDraft)+(verifyPublication?3:0));
     }
-    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,scheduledDispatch});
+    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,scheduledDispatch,trustedEventTime});
     if(scheduledDispatch){
       if(generation.withdrawSeamerReference)verifyDurableSimulatorScheduleStop(store,issuer,stoppedSchedule,digest);
       else if(generation.scheduledReferenceWithdrawal)verifyDurableSimulatorDispatchWithdrawal(store,issuer,scheduledSimulator,digest);

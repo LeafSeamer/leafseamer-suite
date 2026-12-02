@@ -4,7 +4,8 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {createHash,X509Certificate} from 'node:crypto';
 
-async function verifyLinuxComposeBrowser({origin,management,login,seamer}){
+async function verifyLinuxComposeBrowser({origin,management,login,site}){
+  const {seamer}=site;
   const {LEAFSEAMER_TEST_COMPOSE_BROWSER:executablePath,LEAFSEAMER_TEST_COMPOSE_PLAYWRIGHT:playwright,
     LEAFSEAMER_TEST_COMPOSE_SCREENSHOTS:output}=process.env;
   assert.ok([executablePath,playwright,output].every(value=>value&&path.isAbsolute(value)),'browser fixture paths must be absolute');
@@ -36,7 +37,9 @@ async function verifyLinuxComposeBrowser({origin,management,login,seamer}){
     });
     const response=(target,method)=>page.waitForResponse(value=>value.url()===origin+target&&value.request().method()===method);
     const loginHeading=page.getByRole('heading',{name:'登录工作台',exact:true});
-    const landing=await page.goto(origin);
+    const [landing,siteResponse]=await Promise.all([page.goto(origin),response('/site.json','GET')]);
+    assert.equal(siteResponse.status(),200);
+    assert.deepEqual(await siteResponse.json(),site);
     assert.equal(landing.status(),200);
     assert.equal(new URL(page.url()).origin,origin);
     assert.match(await page.title(),/LeafSeamer/);
@@ -48,7 +51,11 @@ async function verifyLinuxComposeBrowser({origin,management,login,seamer}){
       await page.getByLabel('密码',{exact:true}).fill(login.password);
       const signed=response('/auth/sessions','POST');
       await page.getByRole('button',{name:'登录',exact:true}).click();
-      assert.equal((await signed).status(),201);
+      const result=await signed;
+      assert.equal(result.status(),201);
+      const session=await result.json();
+      assert.equal(session.service_id,site.service_id);
+      assert.deepEqual(session.selection,site.selection);
     }
     await signIn();
     const [session]=await context.cookies();
@@ -108,9 +115,11 @@ async function verifyLinuxComposeBrowser({origin,management,login,seamer}){
     await current.click();
     const loaded=await reading;
     assert.equal(loaded.status(),200);
-    assert.equal((await loaded.json()).definition_id,committed.definition_id);
+    assert.deepEqual(await loaded.json(),committed);
+    assert.deepEqual(committed.scope,{authority_service_id:seamer.service_id,database_instance_id:seamer.database_instance_id});
     await page.getByText(committed.definition_id,{exact:true}).waitFor();
     assert.equal(await page.getByLabel('名称',{exact:true}).inputValue(),'Compose 浏览器草稿');
+    assert.deepEqual(JSON.parse(await page.getByLabel('定义内容文档',{exact:true}).inputValue()),content);
     assert.equal(countWrites(),1);
     const storage=await page.evaluate(()=>({cookie:document.cookie,local:Object.keys(localStorage),session:Object.keys(sessionStorage)}));
     assert.deepEqual(storage,{cookie:'',local:[],session:[]});

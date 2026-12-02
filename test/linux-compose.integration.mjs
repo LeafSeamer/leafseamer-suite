@@ -1327,8 +1327,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         browser.stderr.setEncoding('utf8').on('data',chunk=>diagnostic+=chunk);
         const closed=once(browser,'close');
         browser.stdin.on('error',()=>{});
-        browser.stdin.end(JSON.stringify({origin,management:{certificate_file:management.certificate_file},login,
-          seamer:{service_id:seamer.service_id,database_instance_id:seamer.database_instance_id}}));
+        browser.stdin.end(JSON.stringify({origin,management:{certificate_file:management.certificate_file},login,site}));
         assert.equal((await closed)[0],0,diagnostic);
         return JSON.parse(output);
       };

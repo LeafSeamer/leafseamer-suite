@@ -276,7 +276,8 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       const beforeWrite=simulatorPublication?async()=>{
         const publicationBearer=await issueToken(actor,service_id,audiencePermissions);
         publishedSimulator=await publishComposeSimulatorDefinition({serviceId:service_id,controller,baseline,bindingId:localParty.binding_id,
-          policyRef,selection,bearer:publicationBearer,send,localRequest,canonical,digest});
+          policyRef,selection,bearer:publicationBearer,send,localRequest,canonical,digest,
+          policyInterval:trustedEventTime?{not_before_ns:String(start),expires_ns:String(end)}:null});
         if(!simulatorRunApproval)return;
         const approver=await issueToken(actor,service_id,['run.approve','run.read','request.create']);
         const reader=await issueToken(actor,service_id,['run.read','request.create']);

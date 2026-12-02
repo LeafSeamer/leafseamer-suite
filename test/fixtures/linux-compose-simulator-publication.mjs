@@ -11,7 +11,7 @@ export function composeSimulatorDeviceScope(controller,{device,target_device}){
 }
 
 export async function publishComposeSimulatorDefinition({serviceId,controller,baseline,bindingId,policyRef,selection,
-  bearer,send,localRequest,canonical,digest}){
+  bearer,send,localRequest,canonical,digest,policyInterval=null}){
   const base='/services/'+serviceId+'/api/v1';
   async function request(method,target,body,expected,csrf){
     const response=await send(base+target,{method,headers:{Authorization:bearer,
@@ -46,6 +46,22 @@ export async function publishComposeSimulatorDefinition({serviceId,controller,ba
     approval:{request_id:id(),approval_id:id(),definition_id,expected_candidate_digest:candidate.candidate_digest}});
   assert.equal(eventApproval.state,'approved');
   assert.deepEqual(eventApproval.candidate,candidate);
+  if(policyInterval){
+    const operation='prepare-publication-policy',sourceLimit={approval_ref:eventApproval.approval_ref,max_age_ms:1000};
+    const input={policy_id:'registered-simulator',revision:'1',...policyInterval,max_condition_nodes:16,sources:[sourceLimit]};
+    const prepared=await event(operation,input);
+    const registration=baseline.baseline.origin.binding_ref;
+    const limits={max_condition_nodes:16,event_age_limits:[{authority_id:controller.service_id,
+      registration_ref:{id:registration.registration_id,revision:registration.revision,digest:digest(registration)},
+      capture_semantics:'event_occurrence',max_age_ms:1000}]};
+    assert.deepEqual(prepared.policy_ref,{kind:'policy',scope:policyRef.scope,object_id:input.policy_id,revision:'1',digest:digest(limits)});
+    const expected={format:'leafseamer.publication-policy-approval/2',policy_ref:prepared.policy_ref,...policyInterval,...limits};
+    assert.equal(prepared.approval_json,canonical(expected));
+    assert.equal(prepared.approval_sha256,'sha256:'+crypto.createHash('sha256').update(prepared.approval_json).digest('hex'));
+    const stale={...sourceLimit,approval_ref:{...sourceLimit.approval_ref,digest:digest('stale-source')}};
+    assert.equal((await localRequest(eventRoute,operation,{...input,sources:[stale]},bearer)).status,409);
+    assert.equal((await localRequest(eventRoute,operation,{...input,sources:[sourceLimit,sourceLimit]},bearer)).status,422);
+  }
   const targetDevice=baseline.target_device??baseline.device;
   const deviceQuery={...query,device_id:targetDevice,expected_registration_ref:baseline.target_device?null:candidate.device_registration_ref};
   const {body:deviceCandidate}=await request('POST',target+'/binding-candidates/query',deviceQuery,200);

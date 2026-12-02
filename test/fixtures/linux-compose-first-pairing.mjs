@@ -343,8 +343,9 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           assert.equal(operation.dispatch_eligible,false);
           assert.equal(operation.target_arm_generation,'1');
           assert.deepEqual(operation.budget,budget);
-          const readRun=async()=>{
+          const readRun=async({waitForWorker=false}={})=>{
             const reply=await send('/services/'+service_id+'/api/v1/runs/'+operation.run_id,{headers:{Authorization:armBearer}});
+            if(waitForWorker&&reply.status===503&&JSON.parse(reply.body).code==='WORKER_NOT_READY')return null;
             assert.equal(reply.status,200,reply.body.toString());
             return JSON.parse(reply.body);
           };
@@ -402,8 +403,8 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           if(generation.simulator.postArmWrite){
             const observed=await waitFor(async()=>{
               readSimulatorFile(generation.simulator,'result');
-              const run=await readRun();
-              return run.last_receive_seq==='2'&&run;
+              const run=await readRun({waitForWorker:true});
+              return run?.last_receive_seq==='2'&&run;
             },18000,'布防后的来源事件未出现');
             assert.equal(observed.lifecycle,'armed');
             assert.equal(observed.revision,armed.revision);

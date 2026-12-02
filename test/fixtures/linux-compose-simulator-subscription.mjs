@@ -72,12 +72,13 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     assert.deepEqual(result.simulatorEvent.incremental.event,event);
     assert.match(fs.readFileSync(simulator.groupFile+'/cgroup.events','utf8'),/^populated 0$/m);
     assert.equal(publisher.prepare('SELECT count(*) AS n FROM command_settlement').get().n,expectedSettlements);
-    return {linked,event,sourceKey:baseline.baseline.origin.source_key,...(simulator.postArmWrite&&{postArm:result.simulatorEvent.postArm})};
+    return {linked,event,sourceKey:baseline.baseline.origin.source_key,...(simulator.postArmWrite&&{
+      postArm:result.simulatorEvent.postArm,targetDevice:baseline.target_device})};
   }finally{publisher.close();}
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,digest,scheduledDispatch=false,trustedEventTime=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,targetDevice,digest,scheduledDispatch=false,trustedEventTime=false}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -125,6 +126,29 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     const observation=JSON.parse(inbox.observation_jcs);
     assert.equal(observation.age_basis,'trusted_utc',JSON.stringify({source_time:!!observation.source_time_evidence,
       source_reference:!!observation.source_reference_bundle,reason_codes:observation.disposition.reason_codes,trigger_reason:postArmDecision.reason}));
+    const readyRow=publisher.prepare('SELECT body_jcs,body_digest FROM device_initial_ready WHERE ready_id=?').get(postArm.targetReady.id);
+    const {digest:readyDigest,...ready}=JSON.parse(readyRow.body_jcs);
+    assert.equal(readyRow.body_digest,digest(ready));
+    assert.deepEqual(postArm.targetReady,{id:ready.id,revision:ready.revision,digest:readyDigest});
+    assert.equal(readyDigest,readyRow.body_digest);
+    assert.equal(ready.binding.device_id,targetDevice);
+    const {capture_domain,capture_start_tick_ns,capture_end_tick_ns}=observation.source_time_evidence;
+    assert.equal(ready.binding.clock_domain_id,capture_domain.clock_domain_id);
+    assert.equal(ready.binding.descriptor_digest,capture_domain.descriptor_digest);
+    assert.ok(BigInt(ready.selected_tick_ns)<=BigInt(capture_start_tick_ns)&&BigInt(capture_end_tick_ns)<BigInt(ready.expires_tick_ns),
+      '来源事件须在独立目标的就绪期限内采集');
+    const control=publisher.prepare(`SELECT source_id,body_digest,body_jcs FROM control_state_source
+      WHERE device_id=? AND clock_domain_id=? AND observed_tick<=? ORDER BY revision DESC LIMIT 1`)
+      .get(targetDevice,ready.binding.clock_domain_id,capture_end_tick_ns.padStart(20,'0'));
+    assert.equal(control.source_id,ready.control_after_ref.id);
+    assert.equal(control.body_digest,ready.control_after_ref.digest);
+    const {mode,holder,gate_state}=JSON.parse(control.body_jcs);
+    assert.deepEqual([mode,holder,gate_state],['automatic',null,'ready']);
+    const ack=publisher.prepare('SELECT body_jcs,body_digest FROM execution_initial_open_ack WHERE opening_id=?').get(ready.opening_ref.id);
+    const confirmed=JSON.parse(ack.body_jcs);
+    assert.equal(digest(confirmed),ready.confirmation_ref.digest);
+    assert.equal(ack.body_digest,ready.confirmation_ref.digest);
+    assert.equal(confirmed.gate_state,'open_observed');
     const saved=receiver.prepare('SELECT body_jcs,body_digest FROM automation_trigger_decision WHERE ingest_epoch=? AND receive_sequence=?')
       .all(inbox.ingest_epoch,inbox.receive_sequence);
     assert.equal(saved.length,1);

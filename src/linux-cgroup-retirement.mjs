@@ -258,7 +258,7 @@ export function observeLinuxMemberRetirement({driver,generationId,role,host,pare
 }
 
 // An empty observation must be combined with the supervisor's separate launch-intake closure.
-export function openLinuxCgroupRetirement({driver,generationId,role,host,leader}={}){
+export function openLinuxCgroupRetirement({driver,generationId,role,host,leader,previousGroup=null}={}){
   const {groupPath}=linuxContainerCgroup({driver,generationId,role});
   const local=assertHost(host),location=cgroupRoot+groupPath;
   let groupFd,leaderFd,closed=false,loss=null;
@@ -276,18 +276,20 @@ export function openLinuxCgroupRetirement({driver,generationId,role,host,leader}
       assertHost(local);
       need(fs.fstatSync(groupFd).nlink>0&&sameIdentity(group,pathIdentity(location)),'cgroup_group_changed');
     }
-    const pid=leader?.pid;
-    leaderFd=openLeader(pid);
-    const original=readLeader(leaderFd,pid);
-    need(original&&sameLeader(original,leader)&&original.group_path.startsWith(groupPath+'/'),'cgroup_leader_scope');
-    need(populated(groupFd)&&sameLeader(readLeader(leaderFd,pid),original),'cgroup_leader_changed');
-    assertCurrent();
-    const scope=Object.freeze({driver,generation_id:generationId,role,host:local,group_path:groupPath,group,leader:original});
+    need(leader?.group_path?.startsWith(groupPath+'/')&&(!previousGroup||sameIdentity(group,previousGroup)),
+      'cgroup_leader_scope');
+    const pid=leader.pid;
+    try{leaderFd=openLeader(pid);}
+    catch(error){if(!previousGroup||!['ENOENT','ESRCH'].includes(error.code))throw error;}
     function checkLeader(){
-      const current=readLeader(leaderFd,pid);
-      need(current===null||sameLeader(current,original),'cgroup_leader_changed');
+      const current=leaderFd===undefined?null:readLeader(leaderFd,pid);
+      need(current===null||sameLeader(current,leader),'cgroup_leader_changed');
       return current;
     }
+    const original=checkLeader(),live=populated(groupFd);
+    need(previousGroup?live||checkLeader()===null:original!==null&&live&&checkLeader()!==null,'cgroup_leader_scope');
+    assertCurrent();
+    const scope=Object.freeze({driver,generation_id:generationId,role,host:local,group_path:groupPath,group,leader:original??Object.freeze({...leader})});
     return Object.freeze({scope,close,observe(){
       need(!closed,'cgroup_observer_closed');
       if(!loss){

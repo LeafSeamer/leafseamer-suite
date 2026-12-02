@@ -6,13 +6,14 @@ import path from 'node:path';
 import net from 'node:net';
 import {once} from 'node:events';
 import {openInstallationStore} from './installation-store.mjs';
-import {openLinuxComposeHost} from './linux-compose-host.mjs';
+import {openLinuxComposeHost,openLinuxComposeRecoveryRetirementHost} from './linux-compose-host.mjs';
 import {requireValue as need} from './import-input.mjs';
 
 const usage=`Usage:
   leafseamer-compose status --installation DIR
   leafseamer-compose run --installation DIR --plan FILE --generation DIR --controller-dist DIR
   leafseamer-compose retire --installation DIR --plan FILE --generation DIR
+    [--selection-digest SHA256 --runtime-generation UUID]
 Run and retire accept --docker-socket FILE and --docker-pid-file FILE.
 `;
 const emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
@@ -139,7 +140,7 @@ async function main(args){
   need(process.platform==='linux'&&process.geteuid()===0,'compose_admin_platform');
   need(['status','run','retire'].includes(action),'compose_admin_arguments');
   const keys=action==='status'?['installation']:['installation','plan','generation','docker-socket','docker-pid-file',
-    ...(action==='run'?['controller-dist']:[])];
+    ...(action==='run'?['controller-dist']:['selection-digest','runtime-generation'])];
   let parsed;
   try{
     parsed=parseArgs({args:options,options:Object.fromEntries(keys.map(name=>[name,{type:'string'}])),tokens:true});
@@ -147,16 +148,20 @@ async function main(args){
     need(false,'compose_admin_arguments');
   }
   const {values,tokens}=parsed;
+  const {'selection-digest':selectionDigest,'runtime-generation':runtimeGenerationId}=values;
   need(tokens.every(token=>token.kind==='option')&&new Set(tokens.map(token=>token.name)).size===tokens.length&&
-    Object.values(values).every(value=>value?.startsWith('/')),
+    Object.entries(values).every(([name,value])=>['selection-digest','runtime-generation'].includes(name)||value?.startsWith('/'))&&
+    (selectionDigest===undefined)===(runtimeGenerationId===undefined),
     'compose_admin_arguments');
   const {installation:installationDirectory,plan:planFile,generation:generationDirectory}=values;
   need(installationDirectory,'compose_admin_arguments');
   const endpoint=statusEndpoint(installationDirectory);
   if(action==='status'){emit(await readLiveStatus(endpoint)??view(query(installationDirectory)));return 0;}
   need(planFile&&generationDirectory&&(action!=='run'||values['controller-dist']),'compose_admin_arguments');
-  const host=openLinuxComposeHost({installationDirectory,planFile,generationDirectory,
-    socketPath:values['docker-socket'],pidFile:values['docker-pid-file'],clockDirectory:values['controller-dist']??null});
+  const hostOptions={installationDirectory,planFile,generationDirectory,socketPath:values['docker-socket'],
+    pidFile:values['docker-pid-file'],clockDirectory:values['controller-dist']??null};
+  const host=selectionDigest===undefined?openLinuxComposeHost(hostOptions):
+    openLinuxComposeRecoveryRetirementHost({...hostOptions,selectionDigest,runtimeGenerationId});
   try{
     if(action==='run'){
       const closeStatus=await serveStatus(endpoint,host);

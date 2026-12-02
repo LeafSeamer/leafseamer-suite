@@ -13,31 +13,67 @@ const identity=stat=>({device:String(stat.dev),inode:String(stat.ino)});
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$(?![\s\S])/;
 const fileDigest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 
-export async function prepareLinuxComposeRecovery({installation,installationDirectory,planFile,recoveryPlan,selectionDigest,authorize,
-  restart:restartRequest,pinRuntimeRoot,pinLegacyDirectory}){
+function selectedConfiguration({installation,planFile,selectionDigest}){
   const selection=installation.currentRecoverySelection();
-  need(selection?.phase==='activated_protected'&&selection.selection_digest===selectionDigest&&
-    typeof authorize==='function'&&process.geteuid()===0,'compose_recovery_selection');
+  need(selection?.phase==='activated_protected'&&selection.selection_digest===selectionDigest&&process.geteuid()===0,'compose_recovery_selection');
   const {deployment,activation}=selection,record=installation.backupMaintenance().getRecoveryPlan(activation.plan_ref.restore_id);
   need(record?.phase==='activated_protected'&&same(record.activation,selection)&&
     record.retirement.evidence.format==='leafseamer-linux-deployment-retirement/1','compose_recovery_platform');
+  const bytes=readDeploymentFile(planFile,65536),basePlan=JSON.parse(bytes),configuration_digest=fileDigest(bytes);
+  need(deployment.services.length===2&&fields(basePlan.bootstrap,'controller,seamer')&&basePlan.cgroup?.namespace==='private'&&
+    basePlan.cgroup.generation_id===deployment.generation_id&&!basePlan.worker_control&&!basePlan.worker_runtime&&
+    deployment.services.every(({configuration_digest:approved,scope})=>approved===configuration_digest&&
+      basePlan[scope.authority]?.service_id===scope.service_id&&basePlan[scope.authority].database_instance_id===scope.database_instance_id),
+    'compose_recovery_plan');
+  function assertSelection(){
+    need(installation.currentRecoverySelection()?.selection_digest===selectionDigest&&bytes.equals(readDeploymentFile(planFile,65536)),
+      'compose_recovery_selection');
+  }
+  return {selection,deployment,record,basePlan,configuration_digest,assertSelection};
+}
+
+function matchesBinding(binding,selection,configurationDigest){
+  return binding.selection_digest===selection.selection_digest&&binding.deployment_generation_id===selection.deployment.generation_id&&
+    binding.configuration_digest===configurationDigest;
+}
+
+function runtimePlan(plan,generationId){
+  return {...plan,cgroup:{...plan.cgroup,generation_id:generationId}};
+}
+
+export function inspectLinuxComposeRecoveryRetirement({installation,planFile,selectionDigest,runtimeGenerationId}){
+  const {selection,deployment,record,basePlan,configuration_digest,assertSelection}=selectedConfiguration({installation,planFile,selectionDigest});
+  need(typeof runtimeGenerationId==='string'&&uuid.test(runtimeGenerationId),'compose_recovery_retirement');
+  const journal=installation.openLinuxDeploymentJournal(null);
+  try{
+    const current=journal.current();
+    need(current?.intent.generation_id===runtimeGenerationId&&['running','closing','retired'].includes(current.phase)&&
+      current.intent.driver===basePlan.cgroup.driver&&deployment.services.every(({scope})=>
+        current.intent[scope.authority]?.service_id===scope.service_id&&current.intent[scope.authority].database_instance_id===scope.database_instance_id),
+      'compose_recovery_retirement');
+    const bound=current.detail.runtime_binding?.recovery;
+    need(bound?matchesBinding(bound,selection,configuration_digest):runtimeGenerationId===deployment.generation_id&&
+      journal.lookup(runtimeGenerationId,1)?.detail.predecessor===record.retirement.evidence.generation_id,'compose_recovery_retirement');
+  }finally{journal.close();}
+  return {plan:runtimePlan(basePlan,runtimeGenerationId),retireOnly:true,assertSelection};
+}
+
+export async function prepareLinuxComposeRecovery({installation,installationDirectory,planFile,recoveryPlan,selectionDigest,authorize,
+  restart:restartRequest,pinRuntimeRoot,pinLegacyDirectory}){
+  need(typeof authorize==='function','compose_recovery_selection');
+  const {selection,deployment,record,basePlan,configuration_digest,assertSelection}=selectedConfiguration({installation,planFile,selectionDigest});
   const approval=structuredClone(recoveryPlan);
   need(fields(approval,'configuration_refs,deployment_plan_ref,format,generation_id,release_manifest_digest,runtime_root')&&
     approval.format==='leafseamer.linux-compose-recovery/1'&&digest(approval)===deployment.deployment_plan_digest&&
     approval.deployment_plan_ref===deployment.deployment_plan_ref&&approval.generation_id===deployment.generation_id&&
-    approval.release_manifest_digest===deployment.release_manifest_digest&&fields(approval.configuration_refs,'controller,seamer')&&
-    deployment.services.length===2,'compose_recovery_plan');
+    approval.release_manifest_digest===deployment.release_manifest_digest&&fields(approval.configuration_refs,'controller,seamer'),'compose_recovery_plan');
   const {runtime_root}=approval,root=pinRuntimeRoot(runtime_root),destination=path.join(runtime_root,deployment.generation_id);
-  const bytes=readDeploymentFile(planFile,65536),basePlan=JSON.parse(bytes),configuration_digest=fileDigest(bytes);
-  need(fields(basePlan.bootstrap,'controller,seamer')&&basePlan.cgroup?.namespace==='private'&&
-    basePlan.cgroup.generation_id===deployment.generation_id&&!basePlan.worker_control&&!basePlan.worker_runtime,'compose_recovery_plan');
   const members=deployment.services.map((service,index)=>{
     const {authority}=service.scope,configuration=basePlan[authority],member=record.preparation.services[index];
-    need(service.configuration_ref===approval.configuration_refs[authority]&&configuration_digest===service.configuration_digest&&
+    need(service.configuration_ref===approval.configuration_refs[authority]&&
       same(service.scope,member.next_scope)&&service.data_ref.attempt_id===record.preparation.attempt_id&&
       service.data_ref.directory_name===member.directory_name&&service.data_ref.bytes===member.bytes&&service.data_ref.sha256===member.sha256&&
-      configuration?.data_dir===path.join(destination,member.directory_name)&&configuration.service_id===service.scope.service_id&&
-      configuration.database_instance_id===service.scope.database_instance_id&&
+      configuration.data_dir===path.join(destination,member.directory_name)&&
       [configuration.uid,configuration.gid].every(id=>Number.isInteger(id)&&id>0&&id<4294967295),'compose_recovery_plan');
     return {member,spec:{role:authority,uid:configuration.uid,gid:configuration.gid,launch_id:service.scope.database_instance_id}};
   });
@@ -53,7 +89,7 @@ export async function prepareLinuxComposeRecovery({installation,installationDire
     const {previousGenerationId,runtimeGenerationId}=restart;
     need([previousGenerationId,runtimeGenerationId].every(id=>typeof id==='string'&&uuid.test(id))&&
       runtimeGenerationId!==deployment.generation_id,'compose_recovery_restart');
-    plan={...basePlan,cgroup:{...basePlan.cgroup,generation_id:runtimeGenerationId}};
+    plan=runtimePlan(basePlan,runtimeGenerationId);
   }else need(restart===null,'compose_recovery_restart');
   const generationId=plan.cgroup.generation_id;
   function verifyRetirement(journal){
@@ -68,8 +104,7 @@ export async function prepareLinuxComposeRecovery({installation,installationDire
       deployment.services.every(({scope})=>evidence.members.some(member=>member.authority===scope.authority&&
         member.service_id===scope.service_id&&member.database_instance_id===scope.database_instance_id)),'compose_recovery_restart');
     if(bound){
-      need(bound.selection_digest===selectionDigest&&bound.deployment_generation_id===deployment.generation_id&&
-        bound.configuration_digest===configuration_digest,'compose_recovery_restart');
+      need(matchesBinding(bound,selection,configuration_digest),'compose_recovery_restart');
     }else{
       const directory=restart.previousGenerationDirectory;
       need(previous===deployment.generation_id&&typeof directory==='string'&&
@@ -85,8 +120,8 @@ export async function prepareLinuxComposeRecovery({installation,installationDire
   try{verifyRetirement(journal);}finally{journal.close();}
   const retirement_digest=priorRetirement===null?null:digest(priorRetirement);
   function assertCurrent(){
-    need(installation.currentRecoverySelection()?.selection_digest===selectionDigest&&
-      same(root,pinRuntimeRoot(runtime_root))&&bytes.equals(readDeploymentFile(planFile,65536)),'compose_recovery_selection');
+    assertSelection();
+    need(same(root,pinRuntimeRoot(runtime_root)),'compose_recovery_selection');
     const decision=authorize(structuredClone({selection,configuration_digest,preparation_distributions_digest,secret_bindings_digest,
       ...(restart&&{restart,retirement_digest})}));
     need(decision?.allowed===true&&decision.selection_digest===selectionDigest&&decision.configuration_digest===configuration_digest&&

@@ -15,7 +15,7 @@ import {bindLinuxWorkerControl} from './linux-worker-control.mjs';
 import {linuxWorkerRuntimeOptions,startLinuxReferenceProvider} from './linux-member-journal.mjs';
 import {pinExecutable} from './linux-native-artifact.mjs';
 import {composeLinuxWorkerRuntime} from './linux-native-host.mjs';
-import {prepareLinuxComposeRecovery} from './linux-compose-recovery.mjs';
+import {inspectLinuxComposeRecoveryRetirement,prepareLinuxComposeRecovery} from './linux-compose-recovery.mjs';
 
 const docker='/usr/bin/docker';
 const roles=['controller','seamer','nginx'];
@@ -110,17 +110,29 @@ export function openLinuxComposeHost(options){
   return composeHost(options);
 }
 
-export async function openLinuxComposeRecoveryHost({recoveryPlan,selectionDigest,authorize,restart=null,...options}={}){
+function openRecoveryInstallation({installationDirectory,planFile,generationDirectory}){
   need(process.platform==='linux'&&process.geteuid()===0,'compose_host_platform');
-  const {installationDirectory,planFile,generationDirectory}=options;
   for(const file of [installationDirectory,planFile,generationDirectory])protectedParents(absolute(file));
   protectedPath(planFile,stat=>stat.isFile());
-  const installation=openInstallationStore(installationDirectory);
+  return openInstallationStore(installationDirectory);
+}
+
+export async function openLinuxComposeRecoveryHost({recoveryPlan,selectionDigest,authorize,restart=null,...options}={}){
+  const {installationDirectory,planFile,generationDirectory}=options;
+  const installation=openRecoveryInstallation(options);
   try{
     const recovery=await prepareLinuxComposeRecovery({installation,installationDirectory,planFile,recoveryPlan,selectionDigest,authorize,restart,
       pinLegacyDirectory(directory){protectedParents(absolute(directory));return protectedPath(directory,stat=>stat.isDirectory());},
       pinRuntimeRoot(root){protectedParents(absolute(root));return protectedPath(root,stat=>stat.isDirectory());}});
     writeLinuxComposeDeployment(recovery.plan,generationDirectory);
+    return composeHost({...options,installationStore:installation},recovery);
+  }catch(error){installation.close();throw error;}
+}
+
+export function openLinuxComposeRecoveryRetirementHost({selectionDigest,runtimeGenerationId,...options}={}){
+  const installation=openRecoveryInstallation(options);
+  try{
+    const recovery=inspectLinuxComposeRecoveryRetirement({installation,planFile:options.planFile,selectionDigest,runtimeGenerationId});
     return composeHost({...options,installationStore:installation},recovery);
   }catch(error){installation.close();throw error;}
 }
@@ -344,6 +356,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
     journal=installation.openLinuxDeploymentJournal({launch,endpointClosure});
     const idle=()=>need(!starting,'compose_host_bootstrap_busy');
     function checkStartSelection(){
+      need(!recovery?.retireOnly,'compose_recovery_retire_only');
       if(recovery)recovery.assertCurrent();
       else need(installation.currentRecoverySelection()?.phase!=='activated_protected','linux_recovery_start_required');
     }
@@ -460,7 +473,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
       current:()=>journal.current(),
       admission:role=>journal.admission(generation_id,role),
       referenceAdmission:role=>journal.referenceAdmission(generation_id,role),
-      start(){idle();need(!supervised,'compose_host_bootstrap');return start();},
+      start(){idle();need(!supervised&&!recovery?.retireOnly,'compose_host_bootstrap');return start();},
       async startSupervised(){
         idle();checkStartSelection();need(supervised&&journal.schemaRevision>=2&&(!reference||journal.schemaRevision>=3)&&
           (clockDirectory!==null||source&&typeof source.capture==='function'&&typeof source.tick==='function'),'compose_host_bootstrap');
@@ -497,6 +510,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
       },
       retire(){
         idle();
+        recovery?.assertSelection?.();
         verifyFiles();assertDaemon();
         const prior=journal.current(),bound=binding(prior);
         if(prior.phase==='retired')return prior;

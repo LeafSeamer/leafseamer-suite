@@ -505,6 +505,8 @@ Suite 在 `check_recovery_site_review` 与 `adopt_recovery_site_review` 核对�
 
 两端均已退役后，保持已审核的 `planFile` 与数据目录，使用新的 `generationDirectory` 并传入 `restart: {previousGenerationId, runtimeGenerationId}`。`previousGenerationId` 是账本最新退役的运行代，`runtimeGenerationId` 使用未占用的 UUID，并为两端创建对应的空父 cgroup。授权决定还要匹配 `runtime_generation_id` 和 `retirement_digest`。续启使用原 SQLite 文件及其日志，两端重新闭锁认证。若首次恢复组合由尚未登记恢复绑定的版本启动，首次续启还需提供 `restart.previousGenerationDirectory`，用于核对上一代 Compose 配置摘要。
 
+监督进程意外退出后，使用原始审核计划和被中断运行代的生成目录续接退役。`leafseamer-compose retire` 增加 `--selection-digest SHA256 --runtime-generation UUID` 两个参数，对应当前安装选择和最近的运行代。本机程序也可使用 `openLinuxComposeRecoveryRetirementHost({installationDirectory, planFile, generationDirectory, selectionDigest, runtimeGenerationId})` 并调用 `retire()`。Suite 核对原 Docker 守护进程、项目清单及同一宿主启动下已登记的父 cgroup。即使容器入口进程均已退出，仍须核对父组为空且原端点全部关闭。得到 `retired` 后可按上述流程续启。
+
 ### 启动 Windows 独立 Controller 恢复代
 
 Windows 的安装账本接受独立 Controller 的活动部署基线。激活后，可信本机程序从 `@leafseamer/suite/windows-native-host` 打开 `openWindowsNativeHost({installationDirectory})`，并调用 `startRecovery({plan, configuration, selectionDigest, authorize})`。部署计划使用 `leafseamer.windows-native-recovery/1`，包含已激活的部署计划引用、发行摘要、新代 ID 和 Controller 配置引用。现场审核固定配置摘要，配置格式为 `leafseamer.windows-native-core/1`，包含安装 ID、构建清单固定的 Controller 制品目录、回环端口和绑定新库身份的监督启动策略。

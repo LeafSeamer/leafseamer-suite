@@ -140,11 +140,13 @@ export function linuxDeploymentJournal({root,installation,available,database,pra
       need(!busy,'linux_deployment_busy');closed=true;
       try{unbind();}finally{try{db.close();}finally{onClose();}}
     }
-    function bind(spec,host,leaders,expected=null){
+    function bind(spec,host,leaders,expected=null,containment=null){
       const next={};
       try{
         for(const role of roles){
-          next[role]=openLinuxCgroupRetirement({driver:spec.driver,generationId:spec.generation_id,role,host,leader:leaders[role]});
+          const previousGroup=containment?.[role]?.format==='leafseamer.compose-core-containment/1'&&
+            same(containment[role].leader,leaders[role])?expected[role].group:null;
+          next[role]=openLinuxCgroupRetirement({driver:spec.driver,generationId:spec.generation_id,role,host,leader:leaders[role],previousGroup});
           need(expected===null||canonical(expected[role])===canonical(next[role].scope),'linux_deployment_observation_changed');
         }
       }catch(error){
@@ -310,7 +312,8 @@ export function linuxDeploymentJournal({root,installation,available,database,pra
         const result=transaction(()=>{
           const prior=active(id,'closing'),{members}=prior.detail;
           if(!readers){
-            try{bind(prior.intent,members.controller.host,Object.fromEntries(roles.map(role=>[role,members[role].leader])),members);}
+            try{bind(prior.intent,members.controller.host,Object.fromEntries(roles.map(role=>[role,members[role].leader])),members,
+              prior.detail.runtime_binding?.core_containment);}
             catch{return append(prior.intent,4,'indeterminate',{...prior.detail,reason:'linux_deployment_observation_lost'});}
           }
           const observe=()=>roles.map(role=>readers[role].observe().result);

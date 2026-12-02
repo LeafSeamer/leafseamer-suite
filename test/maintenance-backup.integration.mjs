@@ -462,8 +462,9 @@ async function composeRetirementFixture(f,scopes,distributions,sources){
 }
 
 async function checkComposeRecoveryStartup(f,fixture,recoveryPlan,selection){
+  await fs.chmod(f.root,0o700);
   f.close();
-  const {openLinuxComposeHost,openLinuxComposeRecoveryHost}=await import('@leafseamer/suite/linux-compose-host');
+  const {openLinuxComposeHost,openLinuxComposeRecoveryHost,openLinuxComposeRecoveryRetirementHost}=await import('@leafseamer/suite/linux-compose-host');
   const options={...fixture.options,recoveryPlan,selectionDigest:selection.selection_digest,
     authorize({configuration_digest,preparation_distributions_digest,secret_bindings_digest,restart,retirement_digest}){
       return {allowed:true,selection_digest:selection.selection_digest,release_manifest_digest:selection.deployment.release_manifest_digest,
@@ -480,6 +481,61 @@ async function checkComposeRecoveryStartup(f,fixture,recoveryPlan,selection){
       assert.equal(outcome.admissions[role].policy.database_instance_id,selected.scope.database_instance_id);
       assert.equal((await fs.stat(fixture.plan[role].data_dir)).uid,fixture.plan[role].uid);
     }
+  }
+  async function interruptedStart(resume){
+    const {generationDirectory,planFile,installationDirectory,selectionDigest,recoveryPlan,restart}=resume;
+    const {runtimeGenerationId}=restart;
+    const clockDirectory=process.env.LEAFSEAMER_TEST_BACKUP_CONTROLLER_DIST;
+    const sourceCode=`
+      import {openLinuxComposeRecoveryHost} from ${JSON.stringify(new URL('../dist/linux-compose-host.mjs',import.meta.url).href)};
+      const options=JSON.parse(process.argv[1]);
+      const host=await openLinuxComposeRecoveryHost({...options,authorize(input){
+        const {selection,configuration_digest,preparation_distributions_digest,secret_bindings_digest,restart,retirement_digest}=input;
+        return {allowed:true,selection_digest:selection.selection_digest,release_manifest_digest:selection.deployment.release_manifest_digest,
+          configuration_digest,preparation_distributions_digest,secret_bindings_digest,runtime_generation_id:restart.runtimeGenerationId,retirement_digest};
+      }});
+      process.send(await host.startSupervised());
+    `;
+    const launch={generationDirectory,planFile,installationDirectory,selectionDigest,recoveryPlan,restart,clockDirectory};
+    const child=spawn(process.execPath,['--disallow-code-generation-from-strings','--input-type=module','-e',sourceCode,JSON.stringify(launch)],
+      {stdio:['ignore','inherit','inherit','ipc']});
+    const exited=once(child,'exit');
+    let outcome;
+    try{
+      const message=once(child,'message',{signal:AbortSignal.timeout(30000)}).then(([value])=>value);
+      outcome=await Promise.race([message,exited.then(([code,signal])=>{throw new Error('Compose fixture supervisor exited: '+(signal??code));})]);
+      await assertClosed(outcome);
+    }finally{
+      if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
+      if(outcome)assert.deepEqual(await exited,[null,'SIGKILL']);
+      else await exited;
+    }
+    const retireOptions={generationDirectory,planFile,installationDirectory,selectionDigest,runtimeGenerationId};
+    const {containers,project}=outcome.record.detail.runtime_binding;
+    const deadline=performance.now()+15000;
+    for(;;){
+      const {stdout}=await exec('docker',['container','inspect','--format','{{.State.Running}}',...roles.map(role=>containers[role])],
+        {timeout:3000,killSignal:'SIGKILL'});
+      if(stdout.trim()==='false\nfalse')break;
+      assert.ok(performance.now()<deadline,'both cores must exit after supervision is lost');
+      await delay(100);
+    }
+    await assert.rejects(openLinuxComposeRecoveryHost({...resume,generationDirectory:generationDirectory+'-blocked',
+      restart:{previousGenerationId:runtimeGenerationId,runtimeGenerationId:crypto.randomUUID()}}),{code:'recovery_linux_retirement_unproven'});
+    assert.throws(()=>openLinuxComposeRecoveryRetirementHost({...retireOptions,runtimeGenerationId:crypto.randomUUID()}),
+      {code:'compose_recovery_retirement'});
+    const observer=openLinuxComposeRecoveryRetirementHost(retireOptions);
+    try{
+      assert.equal(observer.current().phase,'running');
+      await assert.rejects(observer.startSupervised(),{code:'compose_recovery_retire_only'});
+    }finally{await observer.close();}
+    const cli=fileURLToPath(new URL('../dist/linux-compose-admin.mjs',import.meta.url));
+    const {stdout}=await exec(process.execPath,[cli,'retire','--installation',installationDirectory,'--plan',planFile,'--generation',
+      generationDirectory,'--selection-digest',selectionDigest,'--runtime-generation',runtimeGenerationId],{timeout:30000});
+    assert.deepEqual(JSON.parse(stdout),{generation_id:runtimeGenerationId,phase:'retired',revision:4});
+    const list=await exec('docker',['container','ls','-aq','--filter','label=com.docker.compose.project='+project]);
+    assert.equal(list.stdout.trim(),'');
+    return outcome;
   }
   let host;
   try{
@@ -513,17 +569,22 @@ async function checkComposeRecoveryStartup(f,fixture,recoveryPlan,selection){
         finally{await fs.unlink(databases[0]+'.other');}
       }
       await fixture.prepareGroups(runtimeGenerationId);
-      host=await openLinuxComposeRecoveryHost(resume);
       const prior=outcome;
-      outcome=await host.startSupervised();
+      if(index===0)outcome=await interruptedStart(resume);
+      else{
+        host=await openLinuxComposeRecoveryHost(resume);
+        outcome=await host.startSupervised();
+      }
       await assertClosed(outcome);
       assert.equal(outcome.record.intent.generation_id,runtimeGenerationId);
       assert.deepEqual(outcome.record.detail.runtime_binding.recovery,binding);
       for(const role of roles)assert.notEqual(outcome.admissions[role].receipt.member_boot_id,prior.admissions[role].receipt.member_boot_id);
       assert.deepEqual(await fileIds(),originals);
-      assert.equal(host.retire().phase,'retired');
-      await host.close();
-      host=null;
+      if(host){
+        assert.equal(host.retire().phase,'retired');
+        await host.close();
+        host=null;
+      }
     }
     for(const file of databases){
       const db=new DatabaseSync(file,{readOnly:true});
@@ -1368,7 +1429,7 @@ for(const standalone of [false,true])test(standalone?'recovers and starts the st
       assert.deepEqual(f.reopen().backupMaintenance().getActiveDeployment(),activated);
     }
     if(composeFixture){
-      await t.test('starts and restarts both recovered databases in closed Compose containers',()=>checkComposeRecoveryStartup(f,composeFixture,composePlan,activated));
+      await t.test('retires interrupted Compose supervision and restarts both recovered databases with closed gates',()=>checkComposeRecoveryStartup(f,composeFixture,composePlan,activated));
       assert.deepEqual(await fs.readFile(output),verifiedBytes);
       assert.deepEqual(f.reopen().backupMaintenance().getActiveDeployment(),activated);
     }

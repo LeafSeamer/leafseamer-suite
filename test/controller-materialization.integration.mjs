@@ -15,9 +15,10 @@ const exerciseRecoveryReconciliation=exerciseRecoveryExecute||process.env.LEAFSE
 const exerciseScheduledWithdrawal=process.env.LEAFSEAMER_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL_TEST==='1';
 const exerciseScheduledDispatch=exerciseScheduledWithdrawal||process.env.LEAFSEAMER_SIMULATOR_SCHEDULED_DISPATCH_TEST==='1';
 const exerciseScheduledAdmission=exerciseScheduledDispatch||process.env.LEAFSEAMER_SIMULATOR_SCHEDULED_ADMISSION_TEST==='1';
-const exerciseArmChain=exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_ARM_CHAIN_TEST==='1';
-const exerciseSourceReference=exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_SOURCE_REFERENCE_TEST==='1';
-const exerciseReceiverAge=exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_EVENT_RECEIVER_NATIVE_TEST==='1';
+const exerciseLostReply=process.env.LEAFSEAMER_SIMULATOR_SUBMISSION_REPLY_LOSS_TEST==='1';
+const exerciseArmChain=exerciseLostReply||exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_ARM_CHAIN_TEST==='1';
+const exerciseSourceReference=exerciseLostReply||exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_SOURCE_REFERENCE_TEST==='1';
+const exerciseReceiverAge=exerciseLostReply||exerciseScheduledAdmission||exerciseRecoveryReconciliation||process.env.LEAFSEAMER_EVENT_RECEIVER_NATIVE_TEST==='1';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -296,8 +297,8 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const scheduledAdmission=armChain&&exerciseScheduledAdmission;
   const targetGateOnly=armChain&&!scheduledAdmission&&process.env.LEAFSEAMER_SIMULATOR_TARGET_GATE_TEST==='1';
   const recoveryReconciliation=armChain&&exerciseRecoveryReconciliation;
-  const armedTargetDispatch=armChain&&!targetGateOnly&&(scheduledAdmission||recoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_ARM_DISPATCH_TEST==='1');
-  const focusedDispatch=armedTargetDispatch&&(scheduledAdmission||recoveryReconciliation||process.env.LEAFSEAMER_SIMULATOR_FOCUSED_DISPATCH_TEST==='1');
+  const armedTargetDispatch=armChain&&!targetGateOnly&&(scheduledAdmission||recoveryReconciliation||exerciseLostReply||process.env.LEAFSEAMER_SIMULATOR_ARM_DISPATCH_TEST==='1');
+  const focusedDispatch=armedTargetDispatch&&(scheduledAdmission||recoveryReconciliation||exerciseLostReply||process.env.LEAFSEAMER_SIMULATOR_FOCUSED_DISPATCH_TEST==='1');
   const armedTargetReady=armChain&&!targetGateOnly&&(armedTargetDispatch||process.env.LEAFSEAMER_SIMULATOR_ARM_READY_TEST==='1');
   const firstEnrollment=mode.endsWith('_cleanup_successor_capture_events')&&!scopeMigration&&!subscriptionMigration&&!sourceProjectionMigration&&!snapshotMigration&&!channelMigration;
   const sourceReferenceCapture=exerciseSourceReference&&firstEnrollment;
@@ -363,7 +364,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   assert.equal((await store.sealImport(identity,{platform_profile_ref:profile,release_authorization_ref:authorized.result.reference})).state,'sealed');
   const sealed=store.sealedArtifact(identity),receipt=sealed.receipt;
   if(mode==='stage'||usesConfiguration){
-    const schema=browserTransfer?117:scheduledAdmission||recoveryReconciliation?113:mode===currentSchemaExecution?103:mode===commandMigrationExecution?102:obs?99:mode.endsWith('_ready_automatic')||armChain?97:mode.endsWith('_ready_manual_migration')?95:sourceReferenceCapture?94:firstEnrollment?93:referenceWatermark || finalAdmissionOmissions[mode]==='command_issue_order'?92:referenceAcceptance?90:referenceSchema?88:mode===retirementSchemaExecution?80:mode===preparationSchemaExecution?(preserveExecutionHistory?78:79):mode.endsWith('_capture_events')?(scopeMigration?64:subscriptionMigration?65:sourceProjectionMigration?66:snapshotMigration?67:channelMigration?68:80):mode==='supervisor_create_module_writable_peer_capabilities'?62:mode.endsWith('_successor_control')||mode.includes('_control_queued')||mode.endsWith('_control_unresolved')?58:mode.includes('_cleanup_successor')?57:mode.includes('_closure_cleanup')?56:mode.includes('_dispatch_closure')?55:mode.includes('_guard_dispatch')?54:mode.includes('_t2_guard')?53:mode.includes('_encoding_t2')?52:commandEncodingCases.includes(mode)?51:50;const migration=await migrateStorage(core,schema);assert.equal(migration.schema_revision,String(schema));
+    const schema=browserTransfer||exerciseLostReply&&armedTargetDispatch?117:scheduledAdmission||recoveryReconciliation?113:mode===currentSchemaExecution?103:mode===commandMigrationExecution?102:obs?99:mode.endsWith('_ready_automatic')||armChain?97:mode.endsWith('_ready_manual_migration')?95:sourceReferenceCapture?94:firstEnrollment?93:referenceWatermark || finalAdmissionOmissions[mode]==='command_issue_order'?92:referenceAcceptance?90:referenceSchema?88:mode===retirementSchemaExecution?80:mode===preparationSchemaExecution?(preserveExecutionHistory?78:79):mode.endsWith('_capture_events')?(scopeMigration?64:subscriptionMigration?65:sourceProjectionMigration?66:snapshotMigration?67:channelMigration?68:80):mode==='supervisor_create_module_writable_peer_capabilities'?62:mode.endsWith('_successor_control')||mode.includes('_control_queued')||mode.endsWith('_control_unresolved')?58:mode.includes('_cleanup_successor')?57:mode.includes('_closure_cleanup')?56:mode.includes('_dispatch_closure')?55:mode.includes('_guard_dispatch')?54:mode.includes('_t2_guard')?53:mode.includes('_encoding_t2')?52:commandEncodingCases.includes(mode)?51:50;const migration=await migrateStorage(core,schema);assert.equal(migration.schema_revision,String(schema));
     let controllerStore=openStorage(core),manager;
     try{
       let installations=controllerStore.extensionInstallations;installations.bindSource(store);
@@ -760,7 +761,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
    source_reference_capture:sourceReferenceCapture,native_receiver_age:sourceReferenceCapture&&exerciseReceiverAge,
    incremental_source_event:mode.endsWith('_capture_events')&&!scopeMigration&&!subscriptionMigration&&!sourceProjectionMigration&&!snapshotMigration&&!channelMigration,
    first_enrollment:firstEnrollment,publication_gui:publicationGui,arm_target:armChain?runtimeInput.devices[1]:null,
-   target_gate_only:targetGateOnly,verify_armed_target_ready:armedTargetReady,verify_armed_target_dispatch:armedTargetDispatch,focused_dispatch:focusedDispatch,scheduled_admission:scheduledAdmission,
+   drop_submission_reply:exerciseLostReply&&armedTargetDispatch&&!scheduledAdmission&&!recoveryReconciliation,target_gate_only:targetGateOnly,verify_armed_target_ready:armedTargetReady,verify_armed_target_dispatch:armedTargetDispatch,focused_dispatch:focusedDispatch,scheduled_admission:scheduledAdmission,
    scheduled_dispatch:scheduledAdmission&&exerciseScheduledDispatch,scheduled_reference_withdrawal:scheduledAdmission&&exerciseScheduledWithdrawal,
    recovery_reconciliation:recoveryReconciliation,recovery_execute:recoveryReconciliation&&exerciseRecoveryExecute};}
   let runFence=null;
@@ -1038,6 +1039,16 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
         assert.equal(proof.terminal.record_ref.digest,command.record_digest);
         assert.deepEqual(proof.terminal.state,command.state);
         assert.equal(command.run_binding.grant_id,proof.grant_ref.object_id);
+        if(automationPeer.drop_submission_reply){
+          assert.equal(frames.filter(f=>f.event==='automation-submit-request').length,1);
+          const accepted=frames.filter(f=>f.event==='automation-target-accepted');
+          assert.deepEqual(accepted.map(f=>f.reference),[proof.reference]);
+          assert.deepEqual(frames.filter(f=>f.event==='automation-submit-reply-dropped').map(f=>f.reference),[proof.reference]);
+          assert.ok(frames.some(f=>f.event==='automation-submit-found'&&f.reference.object_id===proof.reference.object_id));
+          const commands=db.prepare("SELECT command_id FROM command_admission_source WHERE json_extract(body_jcs,'$.metadata.origin')='automation'").pluck().all();
+          assert.deepEqual(commands,[proof.reference.object_id]);
+          t.diagnostic('Controller 受理后断开提交连接，Seamer 在新连接查回同一命令和终态');
+        }
         if(recoveryReconciliation){
           assert.equal(proof.protection.state,'verified');
           if(exerciseRecoveryExecute){

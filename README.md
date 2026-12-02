@@ -418,6 +418,8 @@ $env:LEAFSEAMER_SIMULATOR_SCHEDULED_DISPATCH_TEST = '1'
 node --disallow-code-generation-from-strings --test --test-name-pattern 'closure_cleanup_successor_capture_events$' test/controller-materialization.integration.mjs
 ```
 
+在新的 PowerShell 会话中设置 `$env:LEAFSEAMER_SIMULATOR_SUBMISSION_REPLY_LOSS_TEST = '1'`，使用相同的三个制品路径和事件用例筛选，可验证提交响应丢失后的处理。Controller 在受理模拟器命令后关闭提交连接。Seamer 经新连接查询原裁决和终态。验收要求仅有一次提交、一个持久命令，且模拟器效果已验证。即使命令成功，受保护的执行仍须人员结算。
+
 Windows 恢复执行验收沿用上面的三个制品路径和用例筛选。在新的 PowerShell 会话中设置 `$env:LEAFSEAMER_SIMULATOR_RECOVERY_EXECUTE_TEST = '1'`，运行同一条 Node 测试命令。测试先确认原执行未向目标提交命令，再经人员重新批准并签发恢复 RunGrant。通过时，模拟器写入序号从 0 变为 1，Controller 记录已验证的终态，Seamer 提交恢复结算并释放活动槽。
 
 同一 Windows 原生用例也可设置 `LEAFSEAMER_SIMULATOR_SCHEDULE_REFERENCE_WITHDRAWAL_TEST=1`。测试在 Guard 已安装且派发请求已落库后、原截止前撤下测试批准，核对零写入尝试、持久 `never_sent` 证明和 Seamer 的阻止终态。[原生联调](test/controller-materialization.integration.mjs)

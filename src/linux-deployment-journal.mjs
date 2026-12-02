@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {InstallationError,canonical,digest,requireValue as need} from './import-input.mjs';
-import {linuxContainerCgroup,openLinuxCgroupRetirement,readLinuxCgroupHost,readLinuxCgroupLeader} from './linux-cgroup-retirement.mjs';
+import {linuxContainerCgroup,linuxReferenceCgroupPaths,openLinuxCgroupRetirement,readLinuxCgroupHost,readLinuxCgroupLeader} from './linux-cgroup-retirement.mjs';
 
 const sql=fs.readFileSync(new URL('./linux-deployment-journal.sql',import.meta.url),'utf8');
 const admissionSql=fs.readFileSync(new URL('./linux-deployment-admission.sql',import.meta.url),'utf8');
@@ -257,11 +257,12 @@ export function linuxDeploymentJournal({root,installation,available,database,pra
           need(fields(value,'descriptor,group,group_path,image,intent')&&settings?.image&&value.intent&&
             fields(value.group,'device,inode')&&fields(value.image,'device,inode'),'linux_deployment_reference_binding');
           const prior=active(id,'running'),core=record(coreTable,id,role),{intent,descriptor,group_path,group,image}=value;
-          const expectedGroup=linuxContainerCgroup({driver:prior.intent.driver,generationId:id,role}).groupPath+'/reference';
+          const paths=linuxReferenceCgroupPaths({driver:prior.intent.driver,generationId:id,role});
+          const assigned=prior.detail.runtime_binding?.reference_groups?.[role];
           need(core&&prior.intent.reference_digest===digest(settings)&&same(core.descriptor,descriptor)&&
             intent.role==='time_provider'&&Array.isArray(intent.device_ids)&&intent.device_ids.length===0&&intent.runtime_generation===id&&
-            intent.service_id===core.policy.service_id&&intent.artifact_manifest_ref?.digest===settings.image.sha256&&group_path===expectedGroup&&
-            same(group,prior.detail.runtime_binding?.reference_groups?.[role]?.group??null),
+            intent.service_id===core.policy.service_id&&intent.artifact_manifest_ref?.digest===settings.image.sha256&&paths.includes(group_path)&&
+            group_path===assigned?.group_path&&same(group,assigned.group),
           'linux_deployment_reference_binding');
           need(!record(launchTable,id,role),'linux_deployment_reference_used');
           return insert(launchTable,id,role,{intent,descriptor,group_path,group,image,core_receipt_id:core.receipt.receipt_id});

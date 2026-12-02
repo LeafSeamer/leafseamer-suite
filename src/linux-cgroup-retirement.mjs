@@ -119,27 +119,48 @@ function ensureGroupDirectory(location){
   try{fs.mkdirSync(location);}catch(error){if(error.code!=='EEXIST')throw error;}
 }
 
+export function linuxReferenceCgroupPaths(scope){
+  const {groupPath,parent}=linuxContainerCgroup(scope);
+  const legacy=groupPath+'/reference';
+  return scope.driver==='systemd'?[groupPath+'/'+parent.replace(/\.slice$/,'-reference.slice'),legacy]:[legacy];
+}
+
+function presentReferenceGroup(paths){
+  const present=paths.filter(candidate=>fs.lstatSync(cgroupRoot+candidate,{throwIfNoEntry:false}));
+  need(present.length<=1,'compose_host_reference_ambiguous');
+  return present[0];
+}
+
+function startSlice(unit){
+  const result=spawnSync('/usr/bin/systemctl',['--system','--no-ask-password','start',unit],{
+    env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LC_ALL:'C'},timeout:8000,stdio:'ignore'
+  });
+  need(result.status===0,'compose_host_slice_start');
+}
+
 // 仅在新运行代的启动预检中使用。退役时必须观察原来的组。
 export function prepareLinuxComposeCgroup({driver,generationId,role,host,withReference=false}){
   const {groupPath,parent}=linuxContainerCgroup({driver,generationId,role});
   assertHost(host);
   const location=cgroupRoot+groupPath;
   if(!fs.lstatSync(location,{throwIfNoEntry:false})){
-    if(driver==='systemd'){
-      const result=spawnSync('/usr/bin/systemctl',['--system','--no-ask-password','start',parent],{
-        env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LC_ALL:'C'},timeout:8000,stdio:'ignore'
-      });
-      need(result.status===0,'compose_host_slice_start');
-    }else ensureGroupDirectory(location);
+    if(driver==='systemd')startSlice(parent);
+    else ensureGroupDirectory(location);
   }
   const group=readLinuxGroup(groupPath,host);
   need(!group.populated,'compose_host_parent_populated');
-  if(withReference&&driver==='cgroupfs'){
+  if(withReference){
     const fd=fs.openSync(location,directoryFlags);
     try{
       const stat=fs.fstatSync(fd,{bigint:true});
       need(stat.uid===0n&&(stat.mode&0o022n)===0n&&sameIdentity(identity(stat),group.group),'compose_host_reference_parent');
-      ensureGroupDirectory(fdPath(fd)+'/reference');
+      const scope={driver,generationId,role};
+      if(driver==='cgroupfs')ensureGroupDirectory(fdPath(fd)+'/reference');
+      else{
+        const paths=linuxReferenceCgroupPaths(scope);
+        if(!presentReferenceGroup(paths))startSlice(paths[0].slice(groupPath.length+1));
+      }
+      need(!readLinuxReferenceGroup({...scope,host}).populated,'compose_host_reference_populated');
       need(sameIdentity(group.group,readLinuxGroup(groupPath,host).group),'cgroup_group_changed');
     }finally{fs.closeSync(fd);}
   }
@@ -147,8 +168,8 @@ export function prepareLinuxComposeCgroup({driver,generationId,role,host,withRef
 }
 
 export function readLinuxReferenceGroup({driver,generationId,role,host}={}){
-  const {groupPath}=linuxContainerCgroup({driver,generationId,role});
-  const child=groupPath+'/reference';
+  const paths=linuxReferenceCgroupPaths({driver,generationId,role});
+  const child=presentReferenceGroup(paths)??paths[0];
   return {group_path:child,...readLinuxGroup(child,host)};
 }
 

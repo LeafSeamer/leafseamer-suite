@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
-import {linuxContainerCgroup,openLinuxCgroupRetirement,prepareLinuxComposeCgroup,readLinuxCgroupHost,readLinuxCgroupLeader} from '../dist/linux-cgroup-retirement.mjs';
+import {linuxContainerCgroup,openLinuxCgroupRetirement,prepareLinuxComposeCgroup,readLinuxCgroupHost,readLinuxCgroupLeader,readLinuxReferenceGroup} from '../dist/linux-cgroup-retirement.mjs';
 
 test('Compose 的 cgroupfs 和 systemd 父组按服务与启动代区分',()=>{
   const generationId='11111111-2222-4333-8444-555555555555';
@@ -122,6 +122,8 @@ test('实际 systemd slice 内的已退出服务由同一父组报告为空',{
   const scope={driver:'systemd',generationId:crypto.randomUUID(),role:'seamer'};
   const {parent,groupPath}=linuxContainerCgroup(scope);
   const unit=parent.replace(/\.slice$/,'.service');
+  const childSlice=parent.replace(/\.slice$/,'-reference.slice');
+  const legacy='/sys/fs/cgroup'+groupPath+'/reference';
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'leafseamer-cgroup-systemd-'));
   const finish=path.join(root,'finish');
   const tool=(program,args)=>{
@@ -134,6 +136,8 @@ test('实际 systemd slice 内的已退出服务由同一父组报告为空',{
     observer?.close();
     try{if(started)tool('systemctl',['stop',unit]);}
     finally{
+      if(fs.existsSync(legacy))fs.rmdirSync(legacy);
+      if(fs.existsSync('/sys/fs/cgroup'+groupPath+'/'+childSlice))tool('systemctl',['stop',childSlice]);
       if(fs.existsSync('/sys/fs/cgroup'+groupPath))tool('systemctl',['stop',parent]);
       if(fs.existsSync(finish))fs.unlinkSync(finish);
       fs.rmdirSync(root);
@@ -142,14 +146,29 @@ test('实际 systemd slice 内的已退出服务由同一父组报告为空',{
   const setup={...scope,host:readLinuxCgroupHost()};
   const prepared=prepareLinuxComposeCgroup(setup);
   assert.equal(prepared.populated,false);
-  assert.deepEqual(prepareLinuxComposeCgroup(setup),prepared);
+  const withReference={...setup,withReference:true};
+  fs.mkdirSync(legacy);
+  assert.deepEqual(prepareLinuxComposeCgroup(withReference),prepared);
+  assert.equal(readLinuxReferenceGroup(setup).group_path,groupPath+'/reference');
+  fs.rmdirSync(legacy);
+  assert.deepEqual(prepareLinuxComposeCgroup(withReference),prepared);
+  const reference=readLinuxReferenceGroup(setup);
+  assert.equal(reference.group_path,groupPath+'/'+childSlice);
+  assert.equal(tool('systemctl',['show','--property=ControlGroup','--value',childSlice]).trim(),reference.group_path);
+  assert.deepEqual(prepareLinuxComposeCgroup(withReference),prepared);
+  assert.deepEqual(readLinuxReferenceGroup(setup),reference);
+  fs.mkdirSync(legacy);
+  assert.throws(()=>readLinuxReferenceGroup(setup),{code:'compose_host_reference_ambiguous'});
+  fs.rmdirSync(legacy);
   assert.equal(tool('systemctl',['show','--property=ControlGroup','--value',parent]).trim(),groupPath);
-  tool('systemd-run',['--quiet','--unit',unit,'--slice',parent,'--service-type=exec','--property=RemainAfterExit=yes',
+  tool('systemd-run',['--quiet','--unit',unit,'--slice',childSlice,'--service-type=exec','--property=RemainAfterExit=yes',
     '/bin/sh','-c','while [ ! -e "$1" ]; do sleep 0.05; done','leafseamer-test',finish]);
   started=true;
   const pid=Number(tool('systemctl',['show','--property=MainPID','--value',unit]).trim());
   const leader=readLinuxCgroupLeader(pid);
-  assert.equal(leader.group_path,groupPath+'/'+unit);
+  assert.equal(leader.group_path,reference.group_path+'/'+unit);
+  assert.equal(readLinuxReferenceGroup(setup).populated,true);
+  assert.throws(()=>prepareLinuxComposeCgroup(withReference),{code:'compose_host_parent_populated'});
   observer=openLinuxCgroupRetirement({...scope,host:readLinuxCgroupHost(),leader});
   assert.equal(observer.observe().result,'populated');
   fs.writeFileSync(finish,'');
@@ -159,4 +178,5 @@ test('实际 systemd slice 内的已退出服务由同一父组报告为空',{
     await delay(50);
   }
   assert.equal(observer.observe().result,'empty');
+  assert.deepEqual(readLinuxReferenceGroup(setup),reference);
 });

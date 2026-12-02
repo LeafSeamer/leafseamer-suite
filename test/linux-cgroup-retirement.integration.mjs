@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import test from 'node:test';
-import {linuxContainerCgroup,openLinuxCgroupRetirement,readLinuxCgroupHost,readLinuxCgroupLeader} from '../dist/linux-cgroup-retirement.mjs';
+import {linuxContainerCgroup,openLinuxCgroupRetirement,prepareLinuxComposeCgroup,readLinuxCgroupHost,readLinuxCgroupLeader} from '../dist/linux-cgroup-retirement.mjs';
 
 test('Compose 的 cgroupfs 和 systemd 父组按服务与启动代区分',()=>{
   const generationId='11111111-2222-4333-8444-555555555555';
@@ -39,7 +39,11 @@ test('实际 cgroup v2 保留同一父组，旧主进程退出后继续观察子
     await Promise.all(members.map(stop));
     for(const group of [...groups].reverse())remove(group);
   });
-  const controller=create(locate('controller')),seamer=create(locate('seamer'));
+  const controller=locate('controller'),seamer=create(locate('seamer'));
+  const setup={generationId,driver,role:'controller',host,withReference:true};
+  const prepared=prepareLinuxComposeCgroup(setup);
+  groups.push(controller,controller+'/reference');
+  assert.deepEqual(prepareLinuxComposeCgroup(setup),prepared);
   const main=create(controller+'/service'),childGroup=create(main+'/worker'),otherGroup=create(seamer+'/service');
   async function member(group){
     const child=spawn(process.execPath,['--eval',"process.stdin.resume();process.stdout.write('ready\\n');"],{stdio:['pipe','pipe','inherit']});
@@ -51,11 +55,12 @@ test('实际 cgroup v2 保留同一父组，旧主进程退出后继续观察子
     return entry;
   }
   const leader=await member(main),worker=await member(childGroup),unrelated=await member(otherGroup);
+  assert.throws(()=>prepareLinuxComposeCgroup(setup),{code:'compose_host_parent_populated'});
   const controllerProof=readLinuxCgroupLeader(leader.child.pid);
   const seamerProof=readLinuxCgroupLeader(unrelated.child.pid);
   const expected={driver,generationId,host,role:'controller',leader:controllerProof};
   assert.throws(()=>openLinuxCgroupRetirement({...expected,leader:seamerProof}),{code:'cgroup_leader_scope'});
-  assert.throws(()=>openLinuxCgroupRetirement({...expected,leader:{...controllerProof,start_ticks:'0'}}),{code:'cgroup_leader_scope'});
+  assert.throws(()=>openLinuxCgroupRetirement({...expected,leader:{...controllerProof,start_ticks:'0'}}),{code:'cgroup_leader_changed'});
   assert.throws(()=>openLinuxCgroupRetirement({...expected,host:{...host,boot_id:crypto.randomUUID()}}),{code:'cgroup_host_changed'});
   const observer=openLinuxCgroupRetirement(expected);
   readers.push(observer);
@@ -67,7 +72,7 @@ test('实际 cgroup v2 保留同一父组，旧主进程退出后继续观察子
   assert.equal(unrelated.child.exitCode,null);
   assert.deepEqual(observer.observe().scope.leader,controllerProof);
 
-  remove(childGroup);remove(main);remove(controller);
+  remove(childGroup);remove(main);remove(controller+'/reference');remove(controller);
   create(controller);
   assert.equal(observer.observe().result,'indeterminate');
   assert.equal(observer.observe().result,'indeterminate');
@@ -127,12 +132,18 @@ test('实际 systemd slice 内的已退出服务由同一父组报告为空',{
   let started=false,observer;
   t.after(()=>{
     observer?.close();
-    try{if(started)tool('systemctl',['stop',unit,parent]);}
+    try{if(started)tool('systemctl',['stop',unit]);}
     finally{
+      if(fs.existsSync('/sys/fs/cgroup'+groupPath))tool('systemctl',['stop',parent]);
       if(fs.existsSync(finish))fs.unlinkSync(finish);
       fs.rmdirSync(root);
     }
   });
+  const setup={...scope,host:readLinuxCgroupHost()};
+  const prepared=prepareLinuxComposeCgroup(setup);
+  assert.equal(prepared.populated,false);
+  assert.deepEqual(prepareLinuxComposeCgroup(setup),prepared);
+  assert.equal(tool('systemctl',['show','--property=ControlGroup','--value',parent]).trim(),groupPath);
   tool('systemd-run',['--quiet','--unit',unit,'--slice',parent,'--service-type=exec','--property=RemainAfterExit=yes',
     '/bin/sh','-c','while [ ! -e "$1" ]; do sleep 0.05; done','leafseamer-test',finish]);
   started=true;

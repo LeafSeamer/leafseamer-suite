@@ -106,7 +106,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       if(created)compose('down','--timeout','8');
     }
     finally{
-      for(const group of groups)fs.rmdirSync(group);
+      for(const group of groups)if(fs.existsSync(group))fs.rmdirSync(group);
       assert.equal(path.dirname(root),os.tmpdir());fs.rmSync(root,{recursive:true,force:true});
     }
   });
@@ -454,12 +454,16 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   const installationDirectory=path.join(root,'installation');
   const hostOptions={installationDirectory,planFile:planPath,generationDirectory:output,socketPath,pidFile,source};
   let openLinuxComposeHost,installation;
-  const prepareParents=async (id,withReference=referenceExecutable&&id===generationId)=>{
+  const prepareParents=async (id,withReference=referenceExecutable&&id===generationId,create=true)=>{
     const {linuxContainerCgroup}=await import('../dist/linux-cgroup-retirement.mjs');
     for(const role of ['controller','seamer']){
       const group='/sys/fs/cgroup'+linuxContainerCgroup({driver:'cgroupfs',generationId:id,role}).groupPath;
-      fs.mkdirSync(group);groups.push(group);
-      if(withReference){fs.mkdirSync(group+'/reference');groups.unshift(group+'/reference');}
+      if(create)fs.mkdirSync(group);
+      groups.push(group);
+      if(withReference){
+        if(create)fs.mkdirSync(group+'/reference');
+        groups.unshift(group+'/reference');
+      }
     }
   };
   const projectFor=(id,hostId=installation.host_installation_id)=>'leafseamer-'+hostId.replaceAll('-','')+'-'+id.replaceAll('-','');
@@ -503,10 +507,9 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     managedHost=openLinuxComposeHost(hostOptions);
     if(supervised){
       assert.throws(()=>managedHost.start(),{code:'compose_host_bootstrap'});
-      await assert.rejects(managedHost.startSupervised(),{code:'compose_host_parent_unavailable'});
     }else assert.throws(()=>managedHost.start(),{code:'compose_host_parent_unavailable'});
     assert.equal(managedHost.current(),null);
-    await prepareParents(generationId);
+    await prepareParents(generationId,!!referenceExecutable,!supervised);
   }
   created=true;
   if(manage){
@@ -1244,7 +1247,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
         ...(pairingReference&&{reference_providers:pairingReference}),
         ...(pairingWorkerRuntime&&{worker_runtime:pairingWorkerRuntime})}));
       run(process.execPath,[...generate.slice(0,-1),generationDirectory]);
-      await prepareParents(id,!!pairingReference);
+      await prepareParents(id,!!pairingReference,!!simulator);
       let simulatorFiles=null;
       if(simulator){
         const {linuxContainerCgroup}=await import('../dist/linux-cgroup-retirement.mjs');

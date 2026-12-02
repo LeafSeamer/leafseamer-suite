@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {digest} from './import-input.mjs';
 
 const cgroupRoot='/sys/fs/cgroup',procRoot='/proc';
@@ -112,6 +113,37 @@ function populated(fd){
 export function readLinuxCgroupParent({driver,generationId,role,host}={}){
   const {groupPath}=linuxContainerCgroup({driver,generationId,role});
   return readLinuxGroup(groupPath,host);
+}
+
+function ensureGroupDirectory(location){
+  try{fs.mkdirSync(location);}catch(error){if(error.code!=='EEXIST')throw error;}
+}
+
+// 仅在新运行代的启动预检中使用。退役时必须观察原来的组。
+export function prepareLinuxComposeCgroup({driver,generationId,role,host,withReference=false}){
+  const {groupPath,parent}=linuxContainerCgroup({driver,generationId,role});
+  assertHost(host);
+  const location=cgroupRoot+groupPath;
+  if(!fs.lstatSync(location,{throwIfNoEntry:false})){
+    if(driver==='systemd'){
+      const result=spawnSync('/usr/bin/systemctl',['--system','--no-ask-password','start',parent],{
+        env:{PATH:'/usr/sbin:/usr/bin:/sbin:/bin',LC_ALL:'C'},timeout:8000,stdio:'ignore'
+      });
+      need(result.status===0,'compose_host_slice_start');
+    }else ensureGroupDirectory(location);
+  }
+  const group=readLinuxGroup(groupPath,host);
+  need(!group.populated,'compose_host_parent_populated');
+  if(withReference&&driver==='cgroupfs'){
+    const fd=fs.openSync(location,directoryFlags);
+    try{
+      const stat=fs.fstatSync(fd,{bigint:true});
+      need(stat.uid===0n&&(stat.mode&0o022n)===0n&&sameIdentity(identity(stat),group.group),'compose_host_reference_parent');
+      ensureGroupDirectory(fdPath(fd)+'/reference');
+      need(sameIdentity(group.group,readLinuxGroup(groupPath,host).group),'cgroup_group_changed');
+    }finally{fs.closeSync(fd);}
+  }
+  return group;
 }
 
 export function readLinuxReferenceGroup({driver,generationId,role,host}={}){

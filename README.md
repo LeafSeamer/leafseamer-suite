@@ -172,6 +172,8 @@ leafseamer-compose status --installation /srv/leafseamer/installation
 
 已安装的 Suite 提供 `leafseamer-compose` 命令。以 Linux 宿主 `root` 运行，使用仅 `root` 可访问且已初始化的安装目录、批准的部署计划和已生成的运行代目录。`--controller-dist` 指向批准的 Controller 制品目录。命令用部署计划中的制品引用校验本机 Node、构建清单和原生时钟文件，然后启动受监督组合。
 
+受监督入口 `run` 和 `startSupervised()` 在新运行代启动时准备 Controller 和 Seamer 的父组。使用 `cgroupfs` 时，Suite 创建缺少的父组；配置参考时间提供器时，也会准备两个 `reference` 子组。使用 `systemd` 时，Suite 通过宿主的 `/usr/bin/systemctl` 启动缺少的顶层 slice；带参考时间提供器的部署仍需宿主提前提供对应子组。已存在的空父组沿用原身份，父组有活进程时启动会被拒绝。运行及退役期间须保留这些组，供 Suite 核对原进程归属和退役结果。
+
 ```sh
 leafseamer-compose run --installation /var/lib/leafseamer --plan /etc/leafseamer/plan.json \
   --generation /var/lib/leafseamer-compose/generation --controller-dist /opt/leafseamer/controller/dist

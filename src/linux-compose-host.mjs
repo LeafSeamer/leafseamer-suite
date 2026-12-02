@@ -7,7 +7,7 @@ import {canonical,digest,requireValue as need} from './import-input.mjs';
 import {openInstallationStore,requireInstallationStore} from './installation-store.mjs';
 import {readDeploymentFile} from './linux-ingress.mjs';
 import {composePairingLabel,renderLinuxCompose,validComposeImage,writeLinuxComposeDeployment,verifyLinuxComposeClockInputs,verifyLinuxComposePairingInputs,verifyLinuxComposeReferenceCapture} from './linux-compose.mjs';
-import {checkLinuxWorkerGroup,observeLinuxComposeCore,readLinuxCgroupHost,readLinuxCgroupLeader,readLinuxCgroupParent,readLinuxReferenceGroup} from './linux-cgroup-retirement.mjs';
+import {checkLinuxWorkerGroup,observeLinuxComposeCore,prepareLinuxComposeCgroup,readLinuxCgroupHost,readLinuxCgroupLeader,readLinuxCgroupParent,readLinuxReferenceGroup} from './linux-cgroup-retirement.mjs';
 import {openLinuxComposeChannel,openLinuxInstallationChannel,openLinuxReferenceChannel,openLinuxReferenceRetirementChannel} from './linux-compose-channel.mjs';
 import {serveLinuxInstallationRead} from './linux-installation-read.mjs';
 import {admitLinuxMember} from './linux-member-bootstrap.mjs';
@@ -302,7 +302,8 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
       const info=JSON.parse(run(['info','--format','{{json .}}']));
       need(info.OSType==='linux'&&String(info.CgroupVersion)==='2'&&info.CgroupDriver===driver,'compose_host_engine');
       assertFreshProject();
-      const before=parents();
+      const before=supervised?Object.fromEntries(coreRoles.map(role=>[role,
+        prepareLinuxComposeCgroup({driver,generationId:generation_id,role,host:daemon.host,withReference:!!reference})])):parents();
       need(Object.values(before).every(group=>!group.populated),'compose_host_parent_populated');
       const referenceBefore=reference&&referenceGroups();
       if(reference){

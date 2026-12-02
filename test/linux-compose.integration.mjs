@@ -133,6 +133,12 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
   assert.ok(scheduleVariants===0||scheduleVariants===1&&scheduledDispatch);
   const referenceImage=process.env.LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER;
   const referenceExecutable=pairedReference?undefined:referenceImage,legacyReference={};
+  const enrollmentDriver=process.env.LEAFSEAMER_TEST_COMPOSE_ENROLL_DRIVER;
+  if(enrollmentDriver){
+    assert.equal(process.getuid(),0);
+    assert.equal(process.env.LEAFSEAMER_TEST_COMPOSE_PAIRING,'1');
+    assert.ok(path.isAbsolute(enrollmentDriver));
+  }
   let enrollment;
   function certificates(role,serverName,loopback=false){
     const certificate_file=path.join(root,role+'.pem'),private_key_file=path.join(root,role+'.key');
@@ -152,7 +158,19 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     fs.mkdirSync(data_dir,{mode:0o700});owned(data_dir);
     let identity;
     const args=['/opt/leafseamer/dist/cli.mjs'],directoryArgs=['--data-dir','/var/lib/leafseamer'];
-    if(role==='controller'){
+    if(role==='controller'&&enrollmentDriver){
+      const dist=process.env.LEAFSEAMER_TEST_COMPOSE_CLOCK_DIST;
+      const manifest=bootstrap(role,data_dir,[],['-e',
+        "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync('/opt/leafseamer/dist/build-manifest.json')).digest('hex'))"]);
+      assert.equal(manifest,hash(fs.readFileSync(path.join(dist,'build-manifest.json'))));
+      identity=JSON.parse(bootstrap(role,data_dir,[],[...args,'init-storage',...directoryArgs]));
+      const revision=pairedReference?'113':referenceExecutable?'109':'current';
+      bootstrap(role,data_dir,[],[...args,'migrate-storage',...directoryArgs,'--to-revision',revision]);
+      const result=spawnSync('/usr/bin/python3',['-I',enrollmentDriver,'--existing-database',path.dirname(dist),process.execPath,data_dir],
+        {input:JSON.stringify(login),encoding:'utf8',timeout:45000});
+      assert.equal(result.status,0,result.stderr||result.error?.message);
+      enrollment=JSON.parse(result.stdout);
+    }else if(role==='controller'){
       const config=path.join(root,'controller-init.json');
       fs.writeFileSync(config,JSON.stringify({package_root:'/opt/leafseamer',data_dir:'/var/lib/leafseamer',login,
         ...((referenceExecutable||pairedReference)&&{storage_revision:pairedReference?113:109})}),{mode:0o600});owned(config);

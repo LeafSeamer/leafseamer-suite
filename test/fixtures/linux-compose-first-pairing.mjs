@@ -186,6 +186,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     const identityToken=await issueToken(actor,controller.service_id,['session.read']);
     const session=await send('/api/v1/session',{headers:{Authorization:identityToken}});
     assert.equal(session.status,200,session.body.toString());
+    assert.equal(JSON.parse(session.body).data.principal_id,principal_id);
     assert.equal((await send('/auth/local-pairing/v1',{method:'POST',headers:actor,body:'{}'})).status,404);
     if(verifyLocalExtension){
       assert.equal((await send('/auth/local-extension/v1',{method:'POST',headers:actor,body:'{}'})).status,404);

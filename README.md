@@ -95,6 +95,14 @@ Linux Controller 与 Seamer 的安装包都提供 `start-protected-ingress` 命�
 
 镜像填写 `仓库@sha256:摘要` 或预装镜像的 `sha256:镜像ID`。子网内为三个容器分配不同地址，避开网络、广播和默认网关地址。数据目录、GUI 和 TLS 路径使用独立的绝对路径。数据目录由对应服务的 UID/GID 写入，三个私钥分别授予对应容器进程读取权限。输出目录的父目录应已存在，输出目录由生成器创建。
 
+首次配对部署时，先以计划中的 Controller UID/GID 初始化并显式迁移专用数据目录。服务保持停止，在受保护的 Linux 宿主上使用与镜像内 Controller 构建清单一致的本机安装包。以本机管理员身份在终端运行下面的命令，将路径替换为实际安装路径和计划中的 `controller.data_dir`。
+
+```sh
+python3 -I /opt/leafseamer/controller/tools/enroll_admin.py --node /opt/leafseamer/node --data-dir /srv/leafseamer/controller --mode suite_issuer
+```
+
+输入首位管理员的登录名和密码，保存返回的人员、签发方、签发代和事务标识。若登记中断，使用同一安装的 `identity-status --data-dir <目录>` 查回结果。启用双服务后，用刚登记的人员登录，并核对一次性授权中的管理员标识与登记回执一致。见[Compose 首次配对](#compose-首次配对)。
+
 ```sh
 node dist/linux-compose.mjs --config /srv/leafseamer/plan.json --output /srv/leafseamer/generation
 docker compose -p leafseamer -f /srv/leafseamer/generation/compose.json config
@@ -198,6 +206,8 @@ NTS 采集先以当前独立认证区间校验证书，再对获准的 UDP 端�
 闭锁准入后，核心在交换目录发布绑定当前启动和时钟域的 `challenge-<service_boot_id>.json`。宿主的受信签发器用该挑战和批准的 Chrony 配置生成签名原件，由宿主将服务可读的 `evidence-<service_boot_id>.json` 原子放入相应目录。签发私钥留在宿主的受保护目录。核心核对内核已禁用系统睡眠及当前原件的签名与时钟域，持续保存采集。证据到期会在该域锁存认证时钟故障。[Chrony 签发与 Compose 联调](test/linux-compose.integration.mjs)
 
 #### Compose 首次配对
+
+验证全新安装时，在受监督 Linux 来宾中设置 `LEAFSEAMER_TEST_COMPOSE_PAIRING=1`，将 `LEAFSEAMER_TEST_COMPOSE_ENROLL_DRIVER` 指向同版本 Controller 源码中的 `test/enroll-admin-terminal.py`。宿主安装包的 `dist` 路径由 `LEAFSEAMER_TEST_COMPOSE_CLOCK_DIST` 指定。用例通过交互终端建号，用运行中 Controller 的人员会话与一次性配对授权核对登记回执。[Compose 集成用例](test/linux-compose.integration.mjs)
 
 为启用 Compose 配对，在上述监督和认证时钟计划中加入 `pairing`。其 `controller` 和 `seamer` 项各有宿主绝对 `directory` 与 `files`，后者将文件名映射到 `sha256:` 摘要。主配置名为 `profile.json`，采用对应服务已有的 `/2` 配对格式。配置引用 `/etc/leafseamer/pairing/` 下的已列出 PEM 文件。文件由 root 管理，TLS 私钥权限为 `0640`，组为该核心的 GID。每个文件独立只读挂入该核心。文件摘要进入运行代的 Compose 配置，宿主在交付准入前核对。
 

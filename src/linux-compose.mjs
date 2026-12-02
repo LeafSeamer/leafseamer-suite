@@ -113,6 +113,7 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
     rootControlledParents(directory+'/profile.json','compose_pairing_scope');
     need(excluded.every(root=>!contained(root,directory)&&!contained(directory,root)),'compose_pairing_scope');
     let profile;
+    const approvalFiles=new Map();
     witnesses[role]={};
     for(const [name,digest] of entries){
       const file=directory+'/'+name,stat=fs.lstatSync(file,{bigint:true});
@@ -121,6 +122,7 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
       const bytes=readDeploymentFile(file,65536);
       need('sha256:'+crypto.createHash('sha256').update(bytes).digest('hex')===digest,'compose_pairing_digest');
       if(name==='profile.json')profile=JSON.parse(bytes.toString('utf8'));
+      else if(name.endsWith('.json'))approvalFiles.set(name,bytes);
       witnesses[role][name]=inode(stat);
     }
     const own=role==='controller'?profile?.bootstrap:profile?.scope;
@@ -150,6 +152,17 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
       const name=policy.approval_file.slice(pairingMount.length+1);
       need(name.endsWith('.json')&&!referenced.has(name)&&Object.hasOwn(config.files,name),'compose_pairing_scope');
       need(config.files[name]===policy.approval_sha256,'compose_pairing_digest');
+      if(key==='publication_policy'){
+        const bytes=approvalFiles.get(name);
+        need(bytes.length<=16384,'compose_publication_policy');
+        let approval;
+        try{approval=JSON.parse(bytes);}catch{fail('compose_publication_policy');}
+        const target=approval?.policy_ref?.scope;
+        need(['leafseamer.publication-policy-approval/1','leafseamer.publication-policy-approval/2'].includes(approval?.format)&&
+          approval.policy_ref?.kind==='policy'&&fields(target,'authority_service_id,database_instance_id')&&
+          target.authority_service_id===scope.service_id&&target.database_instance_id===scope.database_instance_id&&
+          bytes.equals(Buffer.from(canonical(approval))),'compose_publication_policy');
+      }
       referenced.add(name);
     }
     need(referenced.size===entries.length,'compose_pairing_scope');

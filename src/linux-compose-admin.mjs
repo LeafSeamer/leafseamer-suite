@@ -13,6 +13,7 @@ import {prepareComposeGui,readDeploymentFile} from './linux-ingress.mjs';
 const usage=`Usage:
   leafseamer-compose init-installation --installation DIR
   leafseamer-compose init-seamer-storage --data-dir DIR --image DIGEST
+  leafseamer-compose seamer-storage-status --data-dir DIR --image DIGEST
   leafseamer-compose init-controller-storage --data-dir DIR --image DIGEST
   leafseamer-compose controller-storage-status --data-dir DIR --image DIGEST
   leafseamer-compose prepare-gui --plan FILE --output-parent DIR [--site-label LABEL]
@@ -145,7 +146,7 @@ async function main(args){
   const [action,...options]=args;
   const prepareGui=action==='prepare-gui';
   need(process.platform==='linux'&&(prepareGui||process.geteuid()===0),'compose_admin_platform');
-  const storage=['init-seamer-storage','init-controller-storage','controller-storage-status'].includes(action);
+  const storage=['init-seamer-storage','init-controller-storage','seamer-storage-status','controller-storage-status'].includes(action);
   const installationOnly=action==='init-installation'||action==='status';
   need(prepareGui||storage||installationOnly||['run','retire'].includes(action),'compose_admin_arguments');
   const keys=prepareGui?['plan','output-parent','site-label']:storage?['data-dir','image','docker-socket','docker-pid-file']:
@@ -170,8 +171,8 @@ async function main(args){
     return 0;
   }
   if(storage){
-    const role=action==='init-seamer-storage'?'seamer':'controller';
-    const command=action==='controller-storage-status'?'storage-status':'init-storage';
+    const role=action.includes('seamer')?'seamer':'controller';
+    const command=action.endsWith('-status')?'storage-status':'init-storage';
     emit(composeServiceStorage(role,command,{dataDirectory:values['data-dir'],image:values.image,
       socketPath:values['docker-socket'],pidFile:values['docker-pid-file']}));
     return 0;

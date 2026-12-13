@@ -99,9 +99,10 @@ Linux Controller 与 Seamer 的安装包都提供 `start-protected-ingress` 命�
 
 ```sh
 leafseamer-compose init-seamer-storage --data-dir /srv/leafseamer/seamer --image "$SEAMER_IMAGE"
+leafseamer-compose seamer-storage-status --data-dir /srv/leafseamer/seamer --image "$SEAMER_IMAGE"
 ```
 
-命令使用该镜像的 `init-storage --to-revision current`，在断网容器中创建当前版本数据库。把回执中的 `image`、`uid`、`gid`、`data_dir`、`service_id` 和 `database_instance_id` 用于计划的 `seamer` 部分。`schema_revision` 供核对。再次指定非空目录会返回 `compose_storage_directory_not_empty`。若运行中断或返回 `compose_storage_result_unknown`，请保留目录，以同一镜像、账号和目录运行 Seamer 的 `identity-status` 查回身份。已有实例的版本升级仍使用停机迁移流程。
+第一条命令使用该镜像的 `init-storage --to-revision current`，在断网容器中创建当前版本数据库。把回执中的 `image`、`uid`、`gid`、`data_dir`、`service_id` 和 `database_instance_id` 用于计划的 `seamer` 部分。`schema_revision` 供核对。再次指定非空目录会返回 `compose_storage_directory_not_empty`。若运行中断或返回 `compose_storage_result_unknown`，请保留目录，停机后用同一镜像和目录运行第二条命令查回已发布的身份。镜像须支持 Seamer 的 `storage-status` 命令，查回不会登记服务启动。已有实例的版本升级仍使用停机迁移流程。
 
 Controller 采用相同的专用空目录、账号权限和镜像摘要要求。使用支持 `init-storage --to-revision current` 的 Controller 镜像，按以下命令创建当前版本的库，并查回用于计划的身份。若创建回执丢失，停机执行第二条命令即可核对已发布的库。
 

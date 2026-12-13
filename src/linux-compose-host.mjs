@@ -92,7 +92,7 @@ export function initializeComposeSeamerStorage(options){
 export function composeServiceStorage(role,command,{dataDirectory,image,socketPath='/run/docker.sock',pidFile='/run/docker.pid'}){
   need(process.platform==='linux'&&process.geteuid()===0,'compose_admin_platform');
   const creating=command==='init-storage';
-  need(coreRoles.includes(role)&&(creating||(role==='controller'&&command==='storage-status')),'compose_admin_arguments');
+  need(coreRoles.includes(role)&&(creating||command==='storage-status'),'compose_admin_arguments');
   need(validComposeImage(image),'compose_storage_image');
   for(const file of [dataDirectory,socketPath,pidFile])protectedParents(absolute(file));
   need(!socketPath.includes(' '),'compose_host_socket');
@@ -106,12 +106,13 @@ export function composeServiceStorage(role,command,{dataDirectory,image,socketPa
     need(database?.isFile()&&database.uid===BigInt(directory.uid)&&database.gid===BigInt(directory.gid)&&
       (database.mode&0o077n)===0n&&database.size>0n,'compose_storage_receipt');
     if(database.nlink===1n)return;
-    // A stopped initializer can leave its private link after publication.
+    // 原子发布后中断时，只接受同一服务初始化目录内指向同一文件的临时链接。
+    const staging=role==='seamer'?/^\.seamer-init-[A-Za-z0-9]{6}$/:/^\.controller-init-[A-Za-z0-9]{6}$/;
     need(!creating&&database.nlink===2n&&fs.readdirSync(dataDirectory,{withFileTypes:true}).some(entry=>{
-      if(!entry.isDirectory()||!/^\.controller-init-[A-Za-z0-9]{6}$/.test(entry.name))return false;
+      if(!entry.isDirectory()||!staging.test(entry.name))return false;
       const stage=path.join(dataDirectory,entry.name),owner=fs.lstatSync(stage);
       if(!owner.isDirectory()||owner.uid!==directory.uid||(owner.mode&0o077)!==0)return false;
-      const alias=fs.lstatSync(path.join(stage,'controller.sqlite'),{throwIfNoEntry:false,bigint:true});
+      const alias=fs.lstatSync(path.join(stage,role+'.sqlite'),{throwIfNoEntry:false,bigint:true});
       return alias?.isFile()&&alias.dev===database.dev&&alias.ino===database.ino;
     }),'compose_storage_receipt');
   }

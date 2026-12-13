@@ -89,6 +89,36 @@ async function startReferenceNTS(t,root,name,{certificate_file,private_key_file}
   }};
 }
 
+test('Compose 停机查回只接受同一服务的初始化链接',{
+  skip:process.platform!=='linux'||process.geteuid()!==0
+},t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'leafseamer-storage-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  // 用普通文件代替宿主端点，确保检查止于连接 Docker 之前。
+  const socket=path.join(root,'socket');
+  fs.writeFileSync(socket,'');
+  for(const role of ['controller','seamer']){
+    const dir=path.join(root,role),db=path.join(dir,role+'.sqlite');
+    fs.mkdirSync(dir,{mode:0o700});
+    fs.writeFileSync(db,'fixture',{mode:0o600});
+    const status=()=>{
+      const result=spawnSync(process.execPath,[file('../dist/linux-compose-admin.mjs'),role+'-storage-status',
+        '--data-dir',dir,'--image','sha256:'+'1'.repeat(64),'--docker-socket',socket],{encoding:'utf8'});
+      assert.equal(result.status,1);
+      return JSON.parse(result.stderr.trim().split('\n').at(-1)).error;
+    };
+    for(const name of [dir,db])fs.chownSync(name,10001,10001);
+    assert.equal(status(),'compose_host_socket');
+    for(const owner of ['controller','seamer']){
+      const stage=fs.mkdtempSync(path.join(dir,'.'+owner+'-init-')),alias=path.join(stage,role+'.sqlite');
+      fs.chownSync(stage,10001,10001);
+      fs.linkSync(db,alias);
+      assert.equal(status(),owner===role?'compose_host_socket':'compose_storage_receipt');
+      fs.unlinkSync(alias);
+    }
+  }
+});
+
 test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及数据',{
   skip:process.platform!=='linux'||!guiRoot||Object.values(images).some(value=>!value),timeout:180000
 },async t=>{
@@ -178,29 +208,28 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     assert.equal(identity.uid,uid);
     assert.equal(identity.gid,gid);
     assert.equal(identity.data_dir,data_dir);
-    assert.ok(Number(identity.schema_revision)>=(role==='seamer'?58:116));
+    assert.ok(Number(identity.schema_revision)>=(role==='seamer'?59:116));
     const fileName=path.join(data_dir,role+'.sqlite');
     const original=hash(fs.readFileSync(fileName));
     rejected(command,'compose_storage_directory_not_empty');
     assert.equal(hash(fs.readFileSync(fileName)),original);
-    if(role==='controller'){
+    {
       const status=[...command];
-      status[1]='controller-storage-status';
+      status[1]=role+'-storage-status';
       const recovered=JSON.parse(run(process.execPath,status));
       assert.deepEqual(recovered,identity);
-      const stage=fs.mkdtempSync(path.join(data_dir,'.controller-init-'));
+      const stage=fs.mkdtempSync(path.join(data_dir,'.'+role+'-init-'));
       owned(stage);
-      const alias=path.join(stage,'controller.sqlite');
+      const alias=path.join(stage,role+'.sqlite');
       fs.linkSync(fileName,alias);
       try{assert.deepEqual(JSON.parse(run(process.execPath,status)),identity);}finally{fs.unlinkSync(alias);fs.rmdirSync(stage);}
-      const outside=path.join(root,'other-controller.sqlite');
+      const outside=path.join(root,'other-'+role+'.sqlite');
       fs.linkSync(fileName,outside);
       try{rejected(status,'compose_storage_receipt');}finally{fs.unlinkSync(outside);}
       const db=new DatabaseSync(fileName,{readOnly:true});
       try{assert.equal(db.prepare('SELECT count(*) AS total FROM service_boot').get().total,0);}finally{db.close();}
       return recovered;
     }
-    return identity;
   }
   function setupService(role,number){
     const data_dir=path.join(root,role);

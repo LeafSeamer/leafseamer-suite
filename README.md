@@ -250,7 +250,9 @@ NTS 采集先以当前独立认证区间校验证书，再对获准的 UDP 端�
 
 首次部署时设置 `pairing.seamer.await_first_pairing: true`，在 Seamer 配置中预先固定 `public_api.binding_id`，将 `first_pairing_authorization_id` 设为 `null`。管理员从运行中 Controller 的回环使用 `pairing-admin` 登记配对，导出与固定绑定一致的一次性授权。宿主管理员用原子重命名将授权放入该运行代输出目录下的 `first-pairing/authorization.json`。文件归 root 与 Seamer 的 GID 所有，权限为 `0640`。目录只读挂入当前 Seamer，核心采用后在原 Controller 启动域及原期限内完成双向证明和激活。后续运行代省略 `await_first_pairing`，沿用持久化配对。[实际 Compose 首次配对联调](test/fixtures/linux-compose-first-pairing.mjs)
 
-在受监督的双服务首次配对用例上设置 `LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART=1` 可验证正常停机后重启。联调沿用原业务库和配对配置，在新的运行代签发定向令牌并读回原草稿。处于原有效期内的旧启动写上下文应被拒绝，新上下文可保存另一份草稿。两代退役后，临时库中应只有一份配对完成记录和两代各自成功保存的草稿。
+在受监督的双服务首次配对用例上设置 `LEAFSEAMER_TEST_COMPOSE_PAIRING_RESTART=1` 可验证正常停机后重启。联调沿用原业务库和配对配置，在新的运行代签发定向令牌并读回原草稿。处于原有效期内的旧启动写上下文应被拒绝，新上下文可保存另一份草稿。第二代模拟 Controller 异常退出，监督命令应以非零状态退出并报告 `channel_lost`，安装账本须确认该代已退役。两代退役后，临时库中应只有一份配对完成记录和两代各自成功保存的草稿。
+
+若异常退出后需核对部署身份，先用 `leafseamer-compose status --installation /var/lib/leafseamer` 确认原运行代为 `retired`。在两库停机期间，分别使用原镜像摘要和原数据目录执行上文的 `controller-storage-status`、`seamer-storage-status`。逐项核对服务、数据库实例、目录、属主和版本。未迁移、未更换镜像时，两份输出应分别匹配首次建库回执。若不一致，保留现场并检查计划与挂载，勿重新建库或配对。使用终端登记管理员的双代用例还会核对查回前后的启动记录。
 
 用例通过 `docker info` 读取实际 cgroup 驱动，支持 `systemd` 和 `cgroupfs`。为上述重启用例设置 `LEAFSEAMER_TEST_COMPOSE_REFERENCE_PROVIDER`，值为客体内参考时间提供器的可执行文件绝对路径，可同时验证 NTS 采样恢复。两代中的 Controller 和 Seamer 均须取得本代参考时间锚点。退役时会按提供器准入回执核对业务库锚点、进程 PID、控制组身份和空组状态。
 

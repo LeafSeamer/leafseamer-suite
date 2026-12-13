@@ -188,6 +188,7 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       '--mount','type=bind,source='+directory+',target=/var/lib/leafseamer',...extraMounts,
       '--entrypoint','/usr/local/bin/node',images[role],...args);
   }
+  const checkRetiredStorage=new Map();
   function initializeCurrent(role,data_dir){
     const command=[file('../dist/linux-compose-admin.mjs'),'init-'+role+'-storage','--data-dir',data_dir,
       '--image',images[role],...(socketPath?['--docker-socket',socketPath]:[]),...(pidFile?['--docker-pid-file',pidFile]:[])];
@@ -228,6 +229,17 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
       try{rejected(status,'compose_storage_receipt');}finally{fs.unlinkSync(outside);}
       const db=new DatabaseSync(fileName,{readOnly:true});
       try{assert.equal(db.prepare('SELECT count(*) AS total FROM service_boot').get().total,0);}finally{db.close();}
+      checkRetiredStorage.set(role,()=>{
+        const boots=()=>{
+          const reader=new DatabaseSync(fileName,{readOnly:true});
+          try{return reader.prepare('SELECT * FROM service_boot ORDER BY service_boot_id').all();}
+          finally{reader.close();}
+        };
+        const before=boots();
+        assert.ok(before.length>=2,role+' 缺少跨代启动记录');
+        assert.deepEqual(JSON.parse(run(process.execPath,status)),identity);
+        assert.deepEqual(boots(),before,role+' 停机身份查回改变了启动记录');
+      });
       return recovered;
     }
   }
@@ -1430,6 +1442,11 @@ test('Compose 从固定镜像启动双服务和 Nginx 并隔离端口、TLS 及�
     }
     await completeLinuxComposeFirstPairing({root,plan:pairPlan,enrollment,login,clockValues,launch,send,selection:manifest.selection,verifyBrowser,
       verifyLocalExtension:!!pairingWorkerRuntime&&!pairedSimulator,pairedSimulator,scheduledDispatch,trustedEventTime,scheduledReferenceWithdrawal,reconcileScheduledWrite,restartPairing});
+    if(restartPairing&&enrollmentDriver){
+      assert.deepEqual([...checkRetiredStorage.keys()].sort(),['controller','seamer']);
+      for(const check of checkRetiredStorage.values())check();
+      t.diagnostic('两代退役后两库身份均与首次建库回执一致，启动记录未改变');
+    }
     if(restartPairing)t.diagnostic('Suite 命令正常启停并查询两代状态，拒绝错制品和重复启动，原配对与草稿读回一致');
     if(reconcileScheduledWrite)t.diagnostic('Linux 模拟器定时写入后的恢复结算已落库，原有写入只执行一次');
     else if(scheduledDispatch&&!scheduleClockLoss&&!scheduledReferenceWithdrawal)t.diagnostic('Linux 模拟器定时写入、实际效果和运行活动槽释放已核对');

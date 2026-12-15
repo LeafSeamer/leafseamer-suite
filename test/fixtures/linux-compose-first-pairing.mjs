@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {linuxPairingCertificates} from './linux-first-pairing.mjs';
@@ -22,7 +23,7 @@ const node='/usr/local/bin/node',cli='/opt/leafseamer/dist/cli.mjs',loopback='ht
 const permissions=['auth.manage','auth.read'];
 
 export async function completeLinuxComposeFirstPairing({root,plan,enrollment,login,clockValues,launch,send,selection,verifyBrowser=null,
-  verifyLocalExtension=false,pairedSimulator=false,trustedEventTime=false,scheduledDispatch=false,scheduledReferenceWithdrawal=false,reconcileScheduledWrite=false,restartPairing=false}){
+  verifyLocalExtension=false,pairedSimulator=false,trustedEventTime=false,eventDispatch=false,scheduledDispatch=false,scheduledReferenceWithdrawal=false,reconcileScheduledWrite=false,restartPairing=false}){
   const {canonical,digest}=clockValues;
   const {controller,seamer}=plan,{principal_id,issuer_id,issuer_epoch}=enrollment;
   const certificates=path.join(root,'pairing-certificates');
@@ -129,6 +130,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
   assert.ok(!simulatorArmPreflight||simulatorRunApproval);
   assert.ok(!simulatorArmCompletion||simulatorArmPreflight);
   assert.ok(!scheduledDispatch||simulatorArmCompletion);
+  assert.ok(!eventDispatch||simulatorArmCompletion&&trustedEventTime&&!scheduledDispatch);
   const verifySourceSubscription=pairedSimulator||process.env.LEAFSEAMER_TEST_COMPOSE_SOURCE_SUBSCRIPTION==='1';
   if(verifySourceSubscription)localParty.permissions.push('event.internal.subscribe');
   if(simulatorPublication)localParty.permissions.push('automation.bindings.read','events.internal.read');
@@ -147,7 +149,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
   const approvalFile='publication-approval.json';
   const approval=Buffer.from(canonical({format:simulatorPublication?'leafseamer.publication-policy-approval/1':'leafseamer.publication-policy-approval/2',
     policy_ref:policyRef,not_before_ns:String(start),expires_ns:String(end),...(!simulatorPublication&&eventLimits)}));
-  const publicationProfile=verifyPublication||simulatorPublication?{publication_policy:{approval_file:mount+approvalFile,approval_sha256:sha(approval)}}:{};
+  const publicationProfile=!eventDispatch&&(verifyPublication||simulatorPublication)?{publication_policy:{approval_file:mount+approvalFile,approval_sha256:sha(approval)}}:{};
   const armFile='arm-admission-approval.json',armScope={authority_service_id:controller.service_id,database_instance_id:controller.database_instance_id};
   const capacity={logical_bytes:'8388608',queue_slots:'64',rows:'4096',work_units:'8192'};
   const required={logical_bytes:'1048576',queue_slots:'8',rows:'512',work_units:'1024'};
@@ -161,12 +163,19 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     public_api:{...loopbackTls,host:'127.0.0.1',port:8444,binding_id:localParty.binding_id,allowed_origins:[],local_permissions:true,
       ...(verifySourceSubscription&&{local_source_subscriptions:true}),...(simulatorPublication&&{local_event_bindings:true}),
       ...(simulatorRunApproval&&{local_run_approvals:true}),...(scheduledDispatch&&{local_schedules:true})},
-    ...publicationProfile,...armProfile},{...((verifyPublication||simulatorPublication)&&{[approvalFile]:approval}),
+    ...publicationProfile,...armProfile},{...(publicationProfile.publication_policy&&{[approvalFile]:approval}),
       ...(simulatorArmPreflight&&{[armFile]:armApproval})});
-  const generation=await launch({controller:controllerPairing,seamer:{...seamerPairing,await_first_pairing:true}});
+  const generation=await launch({controller:controllerPairing,seamer:{...seamerPairing,await_first_pairing:true,
+    ...(eventDispatch&&{await_publication_policy:true})}});
   let activated,authorizationId,browserDraft,eventConsumer,simulatorSubscription,publishedSimulator,approvedSimulator,armPreflights,armedSimulator,scheduledSimulator,stoppedSchedule,verifyReadyArmPreflight;
   let originalDraft,oldWrite,secondDraft,freshWrite,postArmDecision;
-  let pairingFailure;
+  let pairingFailure,inspectionClient,controllerClient;
+  async function closeInspections(){
+    const clients=[inspectionClient,controllerClient].filter(Boolean);
+    inspectionClient=controllerClient=null;
+    const results=await Promise.allSettled(clients.map(client=>client.close()));
+    for(const result of results)if(result.status==='rejected')throw result.reason;
+  }
   function draftRequest(context,name){
     return {context:{context_id:context.context_id,idempotency_key:id()},content:{policy_ref:policyRef,selections:[],
       program:{kind:'rule',trigger_binding_id:'fixture-input',condition:{kind:'literal',value:true},groups:[{mode:'sequence',steps:[{
@@ -179,7 +188,8 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     return JSON.parse(response.body);
   }
   try{
-    const baseline=pairedSimulator?await waitFor(()=>readSimulatorFile(generation.simulator,'ready'),scheduledDispatch?25000:12000,
+    // 双设备场景在配对前还要完成来源登记并等待新签名时钟样本。
+    const baseline=pairedSimulator?await waitFor(()=>readSimulatorFile(generation.simulator,'ready'),scheduledDispatch||eventDispatch?25000:12000,
       'Compose simulator did not publish its verified baseline'):null;
     if(baseline)localParty.object_scope_digest=digest(composeSimulatorDeviceScope(controller,baseline));
     const actor=await loginThroughProxy();
@@ -195,10 +205,57 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.equal(denied.status,1,denied.diagnostic);
       assert.equal(JSON.parse(denied.diagnostic).error,'extension_management_denied');
     }
+    const inspection=`const https=require('node:https'),fs=require('node:fs');
+      function inspect(input){
+      const body=Buffer.from(input.body);
+      const req=https.request(${JSON.stringify(loopback)}+input.route,{ca:fs.readFileSync(${JSON.stringify(mount+'ca.pem')}),
+        method:'POST',headers:{...(input.headers??{Authorization:input.bearer}),Accept:input.accept,'Content-Type':'application/json','Content-Length':body.length}},res=>{
+        const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>{
+          const bytes=Buffer.concat(chunks);
+          process.stdout.write(JSON.stringify({id:input.id,status:res.statusCode,data:bytes.toString('utf8'),...(input.accept==='application/octet-stream'&&{
+            sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),contentType:res.headers['content-type'],
+            approvalDigest:res.headers['x-leafseamer-approval-sha256'],length:res.headers['content-length']})})+'\\n');
+        });
+      });req.setTimeout(5000,()=>req.destroy());req.end(body);}
+      require('node:readline').createInterface({input:process.stdin}).on('line',line=>inspect(JSON.parse(line)));`;
+    // 复用容器内的 HTTPS 客户端，按请求编号核对每次独立的回环响应。
+    function startInspection(container){
+      const child=spawn('docker',['exec','--interactive',container,node,'--disallow-code-generation-from-strings','-e',inspection],
+        {stdio:['pipe','pipe','inherit']});
+      const lines=createInterface({input:child.stdout}),closed=once(child,'close');
+      child.stdin.on('error',()=>{});
+      return {async request(input){
+        const key=id(),next=once(lines,'line',{signal:AbortSignal.timeout(6000)});
+        child.stdin.write(canonical({...input,id:key})+'\n');
+        const [line]=await next,reply=JSON.parse(line);
+        assert.equal(reply.id,key);
+        delete reply.id;
+        return reply;
+      },async close(){
+        child.stdin.end();
+        assert.equal((await closed)[0],0);
+      }};
+    }
+    if(eventDispatch){
+      inspectionClient=startInspection(generation.containers.seamer);
+      controllerClient=startInspection(generation.containers.controller);
+    }
+    // 现场派发场景沿用已核对身份的人员会话，逐笔提交管理操作。
+    async function simulatorAdmin(operation,request){
+      if(!controllerClient)return admin(generation,operation,request);
+      const headers={...actor,Origin:loopback,'X-LeafSeamer-Contract':selection.contract_id,
+        'X-LeafSeamer-Contract-Digest':selection.contract_digest};
+      const reply=await controllerClient.request({route:'/auth/local-pairing/v1',headers,accept:'application/json',
+        body:canonical({operation,request})});
+      assert.equal(reply.status,200,operation+' '+reply.status);
+      const result=JSON.parse(reply.data);
+      assert.ok(canonical(result)===reply.data);
+      return result;
+    }
     const controllerPurposes=simulatorRunApproval?['automation.prepare.read']:[];
     if(reconcileScheduledWrite)controllerPurposes.push('automation.protect');
-    const staged=await admin(generation,'stage',{request_id:id(),transcript:{format:'leafseamer.peer-pairing/1',pair_attempt_id:id(),parties:[party('controller',controllerPurposes),localParty]}});
-    const authorization=await admin(generation,'export',{binding_id:staged.binding_id,transcript_digest:staged.transcript_digest});
+    const staged=await simulatorAdmin('stage',{request_id:id(),transcript:{format:'leafseamer.peer-pairing/1',pair_attempt_id:id(),parties:[party('controller',controllerPurposes),localParty]}});
+    const authorization=await simulatorAdmin('export',{binding_id:staged.binding_id,transcript_digest:staged.transcript_digest});
     assert.equal(authorization.authorization.administrator.principal_id,principal_id);
     authorizationId=authorization.authorization.authorization_id;
     await waitFor(async()=>{
@@ -206,18 +263,18 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       return response?.status===401;
     });
     assert.deepEqual(fs.readdirSync(generation.inbox),[]);
-    assert.equal(generation.events('seamer').some(event=>event.event==='first_pairing_staged'),false);
+    assert.equal((await generation.events('seamer')).some(event=>event.event==='first_pairing_staged'),false);
     const temporary=path.join(generation.inbox,'.authorization');
     fs.writeFileSync(temporary,canonical(authorization),{mode:0o640,flag:'wx'});
     fs.chownSync(temporary,0,seamer.gid);
     fs.renameSync(temporary,path.join(generation.inbox,'authorization.json'));
-    await waitFor(()=>generation.events('seamer').some(event=>event.event==='first_pairing_staged'&&event.authorization_id===authorizationId));
-    const proof=await admin(generation,'prove',{binding_id:staged.binding_id});
+    await waitFor(async()=>(await generation.events('seamer')).some(event=>event.event==='first_pairing_staged'&&event.authorization_id===authorizationId));
+    const proof=await simulatorAdmin('prove',{binding_id:staged.binding_id});
     const proved=proof.state==='proved'?proof:await waitFor(async()=>{
-      const state=await admin(generation,'inspect',{binding_id:staged.binding_id});
+      const state=await simulatorAdmin('inspect',{binding_id:staged.binding_id});
       return state.state==='proved'&&state;
     });
-    activated=await admin(generation,'activate',{request_id:id(),binding_id:staged.binding_id,expected_revision:proved.revision,transcript_digest:proved.transcript_digest});
+    activated=await simulatorAdmin('activate',{request_id:id(),binding_id:staged.binding_id,expected_revision:proved.revision,transcript_digest:proved.transcript_digest});
     assert.equal(activated.state,'activated');
     assert.equal(activated.service_boot_id,staged.service_boot_id);
     if(verifyLocalExtension){
@@ -233,25 +290,16 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
     const audiencePermissions=[...permissions,...definitions,...(verifyPublication||simulatorPublication?['definition.publish']:[]),
       ...(simulatorPublication?['run.manage','run.read']:[]),...(simulatorRunApproval?['run.approve']:[]),
       ...(simulatorArmPreflight?['run.arm']:[]),...(scheduledDispatch?schedulePermissions:[]),...(reconcileScheduledWrite?recoveryPermissions:scheduledReferenceWithdrawal?['run.resume']:[])].sort();
-    await admin(generation,'grant-audience',{request_id:id(),principal_id,audience:service_id,expected_revision:null,permissions:audiencePermissions,
+    await simulatorAdmin('grant-audience',{request_id:id(),principal_id,audience:service_id,expected_revision:null,permissions:audiencePermissions,
       not_before_ns:activated.not_before_ns,expires_ns:activated.expires_ns,pairing_ref:{id:activated.binding_id,revision:activated.revision,digest:activated.digest}});
     const bearer=await issueToken(actor,service_id,permissions);
     assert.equal((await send('/services/'+service_id+'/auth/local-permissions/v1',{method:'POST',headers:{Authorization:bearer},body:'{}'})).status,404);
     if(simulatorRunApproval)assert.equal((await send('/services/'+service_id+runApprovalRoute,{method:'POST',headers:{Authorization:bearer},body:'{}'})).status,404);
-    const inspection=`const https=require('node:https'),fs=require('node:fs');
-      const input=JSON.parse(fs.readFileSync(0,'utf8')),body=Buffer.from(input.body);
-      const req=https.request(${JSON.stringify(loopback)}+input.route,{ca:fs.readFileSync(${JSON.stringify(mount+'ca.pem')}),
-        method:'POST',headers:{Authorization:input.bearer,Accept:input.accept,'Content-Type':'application/json','Content-Length':body.length}},res=>{
-        const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('end',()=>{
-          const bytes=Buffer.concat(chunks);
-          process.stdout.write(JSON.stringify({status:res.statusCode,data:bytes.toString('utf8'),...(input.accept==='application/octet-stream'&&{
-            sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex'),contentType:res.headers['content-type'],
-            approvalDigest:res.headers['x-leafseamer-approval-sha256'],length:res.headers['content-length']})}));
-        });
-      });req.setTimeout(5000,()=>req.destroy());req.end(body);`;
     async function localRequest(route,operation,request,authorization=bearer,accept='application/json'){
       const call=async()=>{
-        const response=await execute(generation.containers.seamer,['-e',inspection],{route,bearer:authorization,accept,body:canonical({operation,request})});
+        const input={route,bearer:authorization,accept,body:canonical({operation,request})};
+        if(inspectionClient)return inspectionClient.request(input);
+        const response=await execute(generation.containers.seamer,['-e',inspection],input);
         assert.equal(response.status,0,response.diagnostic);
         const reply=JSON.parse(response.output);
         if(scheduledDispatch&&operation==='inspect'&&reply.status===503&&
@@ -284,12 +332,12 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
         publishedSimulator=await publishComposeSimulatorDefinition({serviceId:service_id,controller,baseline,bindingId:localParty.binding_id,
           policyRef,selection,bearer:publicationBearer,send,localRequest,canonical,digest,
           policyInterval:trustedEventTime?{not_before_ns:String(start),expires_ns:String(end)}:null,
-          verifyPolicyDownload:!simulatorRunApproval});
+          verifyPolicyDownload:eventDispatch||!simulatorRunApproval,installPolicy:generation.installPolicy});
         if(!simulatorRunApproval)return;
         const approver=await issueToken(actor,service_id,['run.approve','run.read','request.create']);
         const reader=await issueToken(actor,service_id,['run.read','request.create']);
         approvedSimulator=await approveComposeSimulatorRun({run:publishedSimulator.run,baseline,controller,principalId:principal_id,
-          bindingId:localParty.binding_id,pairing:activated,admin:(operation,request)=>admin(generation,operation,request),
+          bindingId:localParty.binding_id,pairing:activated,admin:simulatorAdmin,
           localRequest,approver,reader});
         if(!simulatorArmPreflight)return;
         assert.ok(baseline.target_device&&baseline.target_device!==baseline.device);
@@ -332,7 +380,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           assert.deepEqual(preflight.basis.admission,budget);
           assert.equal(preflight.basis.observed_receive_cursor.receive_sequence,'1');
         };
-        finishArmPreflights=async()=>{
+        finishArmPreflights=async waitForPostArmAck=>{
           if(!simulatorArmCompletion){
             const ready=await call('record-arm-preflight',preflightRequest);
             verifyReadyArmPreflight(ready.preflight);
@@ -370,7 +418,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
               return body.result;
             });
           }catch(error){
-            const diagnostics=generation.events('controller').filter(frame=>frame.event==='simulator_preparation_failed');
+            const diagnostics=(await generation.events('controller')).filter(frame=>frame.event==='simulator_preparation_failed');
             throw new Error('布防目标准备未完成 '+JSON.stringify(diagnostics),{cause:error});
           }
           const armed=await readRun();
@@ -379,20 +427,20 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           assert.equal(armed.revision,completed.completion.completed_run_revision);
           assert.equal(armed.active_operation_id,null);
           assert.equal(armed.last_receive_seq,'1');
-          if(generation.simulator.postArmWrite)fs.writeFileSync(generation.simulator.postArmWrite,'',{flag:'wx'});
           assert.deepEqual(await call('observe-and-arm',armRequest),reserved);
           assert.deepEqual(await call('complete-arm',{operation_ref}),completed);
+          if(generation.simulator.postArmWrite)fs.writeFileSync(generation.simulator.postArmWrite,'',{flag:'wx'});
           if(scheduledDispatch){
             const scheduleBearer=await issueToken(actor,service_id,['request.create',...schedulePermissions]);
             try{
               const result=await runComposeSimulatorSchedule({armed,compiled:publishedSimulator.compiled,
                 localRequest,bearer:scheduleBearer,readRun,waitFor,reconcileScheduledWrite,withdrawReference:generation.withdrawSeamerReference,
-                readDispatchWithdrawal:generation.scheduledReferenceWithdrawal?()=>generation.events('controller')
+                readDispatchWithdrawal:generation.scheduledReferenceWithdrawal?async()=>(await generation.events('controller'))
                   .find(frame=>frame.event==='scheduled-reference-withdrawn'):null});
               if(generation.withdrawSeamerReference)stoppedSchedule=result;
               else scheduledSimulator=result;
             }catch(error){
-              const failures=generation.events('controller').filter(frame=>['simulator_eligibility_failed','simulator_scheduled_command_failed'].includes(frame.event)).slice(-6);
+              const failures=(await generation.events('controller')).filter(frame=>['simulator_eligibility_failed','simulator_scheduled_command_failed'].includes(frame.event)).slice(-6);
               throw new Error('定时派发未完成 '+JSON.stringify(failures),{cause:error});
             }
             if(scheduledReferenceWithdrawal){
@@ -408,36 +456,55 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
           }
           armedSimulator={reserved,completed};
           if(generation.simulator.postArmWrite){
+            // 先等发送端持久确认，再读取执行进度，避免在来源写入时反复请求运行状态。
+            if(eventDispatch)await waitForPostArmAck();
             const observed=await waitFor(async()=>{
               readSimulatorFile(generation.simulator,'result');
               const run=await readRun({waitForWorker:true});
               return run?.last_receive_seq==='2'&&run;
             },18000,'布防后的来源事件未出现');
-            assert.equal(observed.lifecycle,'armed');
-            assert.equal(observed.revision,armed.revision);
-            assert.deepEqual(observed.pause_latches,armed.pause_latches);
-            assert.equal(observed.active_execution_id,null);
+            if(!eventDispatch){
+              assert.equal(observed.lifecycle,'armed');
+              assert.equal(observed.revision,armed.revision);
+              assert.equal(observed.active_execution_id,null);
+            }
             assert.equal(observed.dispatch_eligible,false);
             const request={run_id:armed.run_id};
-            const decisionReader=await issueToken(actor,service_id,['run.read']);
+            // 复用本次审批中持有和缺少 run.read 的两枚定向令牌，避免重复签发。
+            const decisionReader=eventDispatch?reader:await issueToken(actor,service_id,['run.read']);
             const reply=await localRequest(runApprovalRoute,'inspect-latest-trigger',request,decisionReader);
             assert.equal(reply.status,200,reply.data);
             postArmDecision=JSON.parse(reply.data).result;
             assert.equal(postArmDecision.run_id,armed.run_id);
             assert.equal(postArmDecision.receive_cursor.receive_sequence,observed.last_receive_seq);
-            const restricted=await issueToken(actor,service_id,['request.create']);
+            assert.deepEqual(observed.pause_latches,armed.pause_latches);
+            if(eventDispatch){
+              assert.equal(postArmDecision.disposition,'accepted',JSON.stringify(postArmDecision));
+              assert.ok(postArmDecision.execution_id);
+              assert.equal(observed.lifecycle,observed.active_execution_id?'running':'armed');
+              assert.equal(observed.active_execution_id??observed.last_execution_id,postArmDecision.execution_id);
+              const finished=await waitFor(async()=>{
+                const run=await readRun({waitForWorker:true});
+                return run?.last_execution_id===postArmDecision.execution_id&&!run.active_execution_id&&run;
+              },14000,'布防后目标未完成结算');
+              assert.equal(finished.lifecycle,'armed');
+              armedSimulator.finalRevision=finished.revision;
+            }
+            const restricted=eventDispatch?bearer:await issueToken(actor,service_id,['request.create']);
             assert.equal((await localRequest(runApprovalRoute,'inspect-latest-trigger',request,restricted)).status,403);
           }
           armPreflights=[pending,{preflight_ref:operation.preflight_ref}];
         };
       }:null;
-      const afterWrite=simulatorRunApproval?async()=>{
+      const afterWrite=simulatorRunApproval?async waitForPostArmAck=>{
         approvedSimulator.preflight=await approvedSimulator.observePreflight('synchronized');
-        await finishArmPreflights?.();
+        await finishArmPreflights?.(waitForPostArmAck);
+        // 写入结束信号会让 Controller 退出，须先停掉两端的管理客户端。
+        if(eventDispatch)await closeInspections();
       }:null;
       simulatorSubscription=await verifyComposeSimulatorSubscription({plan,simulator:generation.simulator,baseline,pairing:activated,
-        admin:(operation,request)=>admin(generation,operation,request),localRequest,waitFor,digest,beforeWrite,afterWrite,
-        expectedSettlements:generation.simulator.postArmWrite||scheduledDispatch&&!generation.withdrawSeamerReference&&!generation.scheduledReferenceWithdrawal?3:2});
+        admin:simulatorAdmin,localRequest,waitFor,digest,beforeWrite,afterWrite,
+        expectedSettlements:eventDispatch?4:generation.simulator.postArmWrite||scheduledDispatch&&!generation.withdrawSeamerReference&&!generation.scheduledReferenceWithdrawal?3:2});
     }else if(verifySourceSubscription){
       const route='/auth/local-source-subscriptions/v1',reference=entity_kind=>({authority_service_id:controller.service_id,
         database_instance_id:controller.database_instance_id,entity_kind,entity_id:id(),entity_epoch:id(),revision:'1',content_digest:'a'.repeat(64)});
@@ -490,12 +557,41 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       await expectBlockedPublication(matching,403);
     }
     await generation.verifyReferenceAnchors?.();
-  }catch(error){pairingFailure=error;throw error;}
+  }catch(error){
+    pairingFailure=error;
+    if(generation.simulator){
+      try{readSimulatorFile(generation.simulator,'result');}
+      catch(failure){
+        if(failure.message!==error.message)throw new AggregateError([failure,error],'模拟器与配对联测失败');
+      }
+    }
+    throw error;
+  }
   finally{
-    try{await generation.stop();}
+    try{try{await closeInspections();}finally{await generation.stop();}}
     catch(error){
       if(pairingFailure)throw new AggregateError([pairingFailure,error],'Compose pairing and retirement failed');
       throw error;
+    }
+    // 只在退役后读取首次接收的持久依据，分别定位两侧参考时间缺口。
+    if(pairingFailure&&eventDispatch&&armedSimulator&&generation.phase()==='retired'){
+      for(const [role,member] of Object.entries({controller,seamer})){
+        const db=new DatabaseSync(path.join(member.data_dir,role+'.sqlite'),{readOnly:true});
+        try{
+          const counts=['time_provider_poll_attempt','time_provider_capture','time_provider_reference_anchor'].map(table=>
+            db.prepare('SELECT count(*) AS n FROM '+table).get().n);
+          const observations=role==='seamer'?db.prepare(`SELECT receive_sequence,
+            json_extract(observation_jcs,'$.age_basis') AS basis,
+            json_extract(observation_jcs,'$.disposition.reason_codes') AS reasons,
+            json_extract(observation_jcs,'$.age_evidence.upper_age_ms') AS upper_age_ms
+            FROM subscription_reconcile_inbox WHERE event_id IS NOT NULL ORDER BY receive_sequence`).all():[];
+          const tables=role==='seamer'?['automation_execution','automation_execution_anchor','automation_execution_submission',
+            'automation_execution_submission_adjudication','automation_execution_command_terminal','automation_execution_commit']:
+            ['automation_command_adjudication','command_settlement','device_source_event','worker_runtime_withdrawal'];
+          const execution=Object.fromEntries(tables.map(table=>[table,db.prepare('SELECT count(*) AS n FROM '+table).get().n]));
+          console.error('事件时间核对',JSON.stringify({role,counts,observations,execution}));
+        }finally{db.close();}
+      }
     }
   }
   assert.equal(generation.phase(),'retired');
@@ -526,7 +622,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       secondDraft=await createRestartDraft(token,freshWrite,'次代 Compose 草稿');
       assert.notEqual(secondDraft.definition_id,originalDraft.definition_id);
       assert.deepEqual(secondDraft.scope,originalDraft.scope);
-      assert.equal(successor.events('seamer').some(event=>event.event==='first_pairing_staged'),false);
+      assert.equal((await successor.events('seamer')).some(event=>event.event==='first_pairing_staged'),false);
       await successor.verifyReferenceAnchors?.();
     }catch(error){successorFailure=error;throw error;}
     finally{
@@ -555,7 +651,8 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.deepEqual(saved.sort(),[originalDraft.definition_id,secondDraft.definition_id].sort());
       assert.equal(store.prepare('SELECT count(*) AS n FROM definition_identity').get().n,2+Number(!!browserDraft)+(verifyPublication?3:0));
     }
-    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,postArmDecision,digest,scheduledDispatch,trustedEventTime});
+    if(simulatorSubscription)verifyDurableSimulatorSubscription({receiver:store,publisher:issuer,...simulatorSubscription,postArmDecision,digest,
+      scheduledDispatch,trustedEventTime,eventDispatch,installedPolicy:publishedSimulator?.installedPolicy});
     if(scheduledDispatch){
       if(generation.withdrawSeamerReference)verifyDurableSimulatorScheduleStop(store,issuer,stoppedSchedule,digest);
       else if(generation.scheduledReferenceWithdrawal)verifyDurableSimulatorDispatchWithdrawal(store,issuer,scheduledSimulator,digest);
@@ -566,7 +663,7 @@ export async function completeLinuxComposeFirstPairing({root,plan,enrollment,log
       assert.ok(approvedSimulator);
       const recovery=scheduledSimulator?.recovery;
       verifyDurableSimulatorRunApproval(store,issuer,recovery?.approval??approvedSimulator,digest,
-        recovery?.completion.body.run_revision_after??scheduledSimulator?.run.revision??armedSimulator?.completed.completion.completed_run_revision);
+        recovery?.completion.body.run_revision_after??scheduledSimulator?.run.revision??armedSimulator?.finalRevision??armedSimulator?.completed.completion.completed_run_revision);
     }
     if(simulatorArmPreflight){
       assert.equal(armPreflights?.length,2);

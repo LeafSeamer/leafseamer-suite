@@ -11,7 +11,7 @@ export function composeSimulatorDeviceScope(controller,{device,target_device}){
 }
 
 export async function publishComposeSimulatorDefinition({serviceId,controller,baseline,bindingId,policyRef,selection,
-  bearer,send,localRequest,canonical,digest,policyInterval=null,verifyPolicyDownload=false}){
+  bearer,send,localRequest,canonical,digest,policyInterval=null,verifyPolicyDownload=false,installPolicy=null}){
   const base='/services/'+serviceId+'/api/v1';
   async function request(method,target,body,expected,csrf){
     const response=await send(base+target,{method,headers:{Authorization:bearer,
@@ -46,14 +46,17 @@ export async function publishComposeSimulatorDefinition({serviceId,controller,ba
     approval:{request_id:id(),approval_id:id(),definition_id,expected_candidate_digest:candidate.candidate_digest}});
   assert.equal(eventApproval.state,'approved');
   assert.deepEqual(eventApproval.candidate,candidate);
+  let installedPolicy;
   if(policyInterval){
-    const operation='prepare-publication-policy',sourceLimit={approval_ref:eventApproval.approval_ref,max_age_ms:1000};
+    // 现场派发与仅导出用例各自签发独立的模拟器策略。
+    const max_age_ms=installPolicy?3000:1000;
+    const operation='prepare-publication-policy',sourceLimit={approval_ref:eventApproval.approval_ref,max_age_ms};
     const input={policy_id:'registered-simulator',revision:'1',...policyInterval,max_condition_nodes:16,sources:[sourceLimit]};
     const prepared=await event(operation,input);
     const registration=baseline.baseline.origin.binding_ref;
     const limits={max_condition_nodes:16,event_age_limits:[{authority_id:controller.service_id,
       registration_ref:{id:registration.registration_id,revision:registration.revision,digest:digest(registration)},
-      capture_semantics:'event_occurrence',max_age_ms:1000}]};
+      capture_semantics:'event_occurrence',max_age_ms}]};
     assert.deepEqual(prepared.policy_ref,{kind:'policy',scope:policyRef.scope,object_id:input.policy_id,revision:'1',digest:digest(limits)});
     const expected={format:'leafseamer.publication-policy-approval/2',policy_ref:prepared.policy_ref,...policyInterval,...limits};
     assert.equal(prepared.approval_json,canonical(expected));
@@ -73,6 +76,11 @@ export async function publishComposeSimulatorDefinition({serviceId,controller,ba
     assert.equal(denied.contentType,'application/json');
     assert.equal(denied.approvalDigest,undefined);
     assert.equal((await localRequest(eventRoute,operation,{...input,sources:[sourceLimit,sourceLimit]},bearer)).status,422);
+    if(installPolicy){
+      await installPolicy(prepared);
+      policyRef=prepared.policy_ref;
+      installedPolicy={max_age_ms,approval_digest:prepared.approval_sha256,policy_ref:policyRef};
+    }
   }
   const targetDevice=baseline.target_device??baseline.device;
   const deviceQuery={...query,device_id:targetDevice,expected_registration_ref:baseline.target_device?null:candidate.device_registration_ref};
@@ -112,7 +120,7 @@ export async function publishComposeSimulatorDefinition({serviceId,controller,ba
   assert.equal(run.dispatch_eligible,false);
   assert.equal(run.last_receive_seq,'0');
   assert.deepEqual((await request('GET','/runs/'+run.run_id,null,200)).body,run);
-  return {published,compiled,artifact,run,policyRef,
+  return {published,compiled,artifact,run,policyRef,installedPolicy,
     approvals:[{binding_id:input.binding_id,kind:'event',approval_ref:eventApproval.approval_ref},
       {binding_id:action.binding_id,kind:'device',approval_ref:deviceApproval.approval_ref}]};
 }

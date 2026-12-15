@@ -314,6 +314,8 @@ Compose 的 `worker_runtime` 固定宿主 `distribution.directory`、`distributi
 
 在 Linux Compose 模拟器的可信事件时间、运行批准和布防完成联调中，设置 `LEAFSEAMER_TEST_COMPOSE_POST_ARM_ACK_LOSS=1` 可验收确认丢失后的恢复。测试来宾需要 `nsenter` 和 `iptables-legacy`。本场景让动作目标保持关闸，使来源 Worker 在重放期间持续可用。另一个布防场景核验动作目标准备期间的来源事件。丢包用例阻断原订阅连接从 Seamer 发往 Controller 的包，读回布防后的裁决，再通过本机管理入口换代。验收核对同一事件游标的两次发送、新代的持久确认，以及 Seamer 保留的首次观察和唯一裁决。[Compose 模拟器订阅验收](test/fixtures/linux-compose-simulator-subscription.mjs)
 
+在同一 Linux Compose 模拟器联调中，保留可信事件时间、定义发布、运行批准、布防预检和布防完成，启用 `LEAFSEAMER_TEST_COMPOSE_SIMULATOR_EVENT_DISPATCH=1`。使用当前存储版本和终端管理员登记驱动，不同时启用定时派发或确认丢失场景。测试按当前登记导出仅用于本场景的 3000 毫秒事件年龄策略，检查错误摘要拒绝、首次投递成功和重复投递拒绝。布防后来源写入 29 应只触发一次独立目标写入 31。验收核对两库中的触发裁决、命令终态、效果、资源释放和业务提交，运行应回到已布防。关闭该开关时，未配置事件年龄策略的用例仍应保持保护且无自动命令。
+
 配置 `worker_runtime` 后，宿主还会在该只读挂载提供 `installation.sock`。套接字只接纳当前准入的 Controller 进程。Controller 在启动时确认宿主安装库身份，按当前服务读取封存收据、清单、文件库存、配置 Schema 和能力模板。安装查询使用独立连接，宿主在处理查询和回复时检查当前进程身份。关闭该连接会触发当前运行代的监督关闭。由调用方提供安装库时，等待宿主的 `close()` 完成再关闭该安装库。[Compose 联调](test/linux-compose.integration.mjs)
 
 已配置上述安装来源及 Controller 配对管理回环的部署支持 `extension-admin --origin https://127.0.0.1:8444 --ca-file /etc/leafseamer/pairing/ca.pem`。命令从私有标准输入管道读取含 `login`、`password`、`operation` 和 `request` 的 JSON。人员需要当前的 `extension.manage` 权限和近期认证。可对已审阅的候选安装执行 `approve`，用 `plan` 固定影响，再提交匹配计划的 `activate` 或 `enable`。收到受理后，用 `start` 提交原 `activation_ref`、宿主分配的 `launch_id` 和专属空组 `containment_ref`，启动保持闭锁。回环 API 的 `lookup-plan` 和 `lookup-activation` 要求在原人员会话使用同一请求标识及当前 `extension.read` 权限。[Compose 联调](test/linux-compose.integration.mjs)

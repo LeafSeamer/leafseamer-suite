@@ -98,7 +98,7 @@ export async function runComposeSimulatorSchedule({armed,compiled,localRequest,b
     assert.equal(current.active_execution_id,null);
     return current;
   },18000).catch(error=>{throw new Error('Scheduled run did not settle '+JSON.stringify(observedRun),{cause:error});});
-  const withdrawal=readDispatchWithdrawal?.()??null;
+  const withdrawal=await readDispatchWithdrawal?.()??null;
   if(readDispatchWithdrawal)assert.ok(withdrawal,'Controller did not withdraw before the scheduled write');
   return {admission,parameters,run,withdrawal};
 }

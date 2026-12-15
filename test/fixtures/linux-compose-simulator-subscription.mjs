@@ -67,7 +67,13 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
     assert.equal(replay.status,200,replay.data);
     assert.deepEqual(JSON.parse(replay.data).result,linked);
     if(interruptAck)restoreNetwork=await interruptAck(waitFor);
-    await afterWrite?.();
+    const waitForPostArmAck=()=>waitFor(()=>{
+      readSimulatorFile(simulator,'result');
+      return publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
+      JOIN service_subscription_delivery_ack a USING(subscription_id,cursor)
+      WHERE d.subscription_id=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`).get(linked.subscription_id);
+    },18000,'Controller 未持久确认布防后的来源事件');
+    await afterWrite?.(waitForPostArmAck);
     if(interruptAck){
       const delivery=await waitFor(()=>publisher.prepare(`SELECT d.cursor,a.connection_generation AS ack_generation FROM service_subscription_delivery d
         JOIN service_subscription_transmitted t USING(subscription_id,cursor)
@@ -91,12 +97,7 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
       assert.equal((await localRequest(route,'reconnect',change)).status,409);
       replayGeneration=pending.connection_generation;
     }
-    if(simulator.postArmWrite)await waitFor(()=>{
-      readSimulatorFile(simulator,'result');
-      return publisher.prepare(`SELECT 1 FROM service_subscription_delivery d
-      JOIN service_subscription_delivery_ack a USING(subscription_id,cursor)
-      WHERE d.subscription_id=? AND json_extract(d.body_jcs,'$.payload.origin.source_sequence')='3'`).get(linked.subscription_id);
-    },12000,'Controller 未持久确认布防后的来源事件');
+    if(simulator.postArmWrite)await waitForPostArmAck();
     fs.writeFileSync(simulator.finish,'');
     const result=await waitFor(()=>readSimulatorFile(simulator,'result'));
     assert.deepEqual(result.simulatorEvent.incremental.event,event);
@@ -111,7 +112,7 @@ export async function verifyComposeSimulatorSubscription({plan,simulator,baselin
 }
 
 // Seamer 正常运行时独占文件库，退役后对照两端的原始提交。
-export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,targetDevice,replayGeneration,digest,scheduledDispatch=false,trustedEventTime=false}){
+export function verifyDurableSimulatorSubscription({receiver,publisher,linked,event,sourceKey,postArm,postArmDecision,targetDevice,replayGeneration,digest,scheduledDispatch=false,trustedEventTime=false,eventDispatch=false,installedPolicy}){
   const snapshot=receiver.prepare('SELECT body_jcs,receipt_jcs FROM snapshot_ingest_apply WHERE apply_id=?').get(linked.apply_id);
   const stored=JSON.parse(snapshot.body_jcs),receipt=JSON.parse(snapshot.receipt_jcs);
   assert.equal(receipt.delivery_binding.subscription_id,linked.subscription_id);
@@ -189,15 +190,17 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
       const {capture_domain,capture_start_tick_ns,capture_end_tick_ns}=observation.source_time_evidence;
       assert.equal(ready.binding.clock_domain_id,capture_domain.clock_domain_id);
       assert.equal(ready.binding.descriptor_digest,capture_domain.descriptor_digest);
-      assert.ok(BigInt(ready.selected_tick_ns)<=BigInt(capture_start_tick_ns)&&BigInt(capture_end_tick_ns)<BigInt(ready.expires_tick_ns),
-        '来源事件须在独立目标的就绪期限内采集');
+      if(eventDispatch)assert.ok(BigInt(capture_end_tick_ns)<BigInt(ready.selected_tick_ns));
+      else assert.ok(BigInt(ready.selected_tick_ns)<=BigInt(capture_start_tick_ns)&&BigInt(capture_end_tick_ns)<BigInt(ready.expires_tick_ns),
+        '提前开闸场景须在目标的就绪期限内采集来源事件');
       const control=publisher.prepare(`SELECT source_id,body_digest,body_jcs FROM control_state_source
         WHERE device_id=? AND clock_domain_id=? AND observed_tick<=? ORDER BY revision DESC LIMIT 1`)
         .get(targetDevice,ready.binding.clock_domain_id,capture_end_tick_ns.padStart(20,'0'));
-      assert.equal(control.source_id,ready.control_after_ref.id);
-      assert.equal(control.body_digest,ready.control_after_ref.digest);
+      const expected=eventDispatch?ready.control_before_ref:ready.control_after_ref;
+      assert.equal(control.source_id,expected.id);
+      assert.equal(control.body_digest,expected.digest);
       const {mode,holder,gate_state}=JSON.parse(control.body_jcs);
-      assert.deepEqual([mode,holder,gate_state],['automatic',null,'ready']);
+      assert.deepEqual([mode,holder,gate_state],['automatic',null,eventDispatch?'protected':'ready']);
       const ack=publisher.prepare('SELECT body_jcs,body_digest FROM execution_initial_open_ack WHERE opening_id=?').get(ready.opening_ref.id);
       const confirmed=JSON.parse(ack.body_jcs);
       assert.equal(digest(confirmed),ready.confirmation_ref.digest);
@@ -210,15 +213,49 @@ export function verifyDurableSimulatorSubscription({receiver,publisher,linked,ev
     const decision=JSON.parse(saved[0].body_jcs);
     assert.equal(saved[0].body_digest,digest(decision));
     assert.equal(decision.arm_generation,'1');
-    assert.equal(decision.disposition,'protected');
-    assert.equal(decision.reason,'event_age_policy_unconfigured');
     const {run_id,decision_id,receive_cursor,disposition,reason,execution_id}=decision;
     assert.deepEqual(postArmDecision,{run_id,decision_id,receive_cursor,disposition,reason,execution_id,decision_digest:saved[0].body_digest});
-    assert.equal(decision.run_revision_before,decision.run_revision_after);
     assert.deepEqual(decision.pause_latches??[],[]);
-    assert.equal(decision.execution_id,null);
-    assert.equal(receiver.prepare('SELECT count(*) AS n FROM automation_execution').get().n,0);
-    assert.equal(publisher.prepare('SELECT count(*) AS n FROM automation_command_adjudication').get().n,0);
+    if(eventDispatch){
+      assert.equal(disposition,'accepted');
+      assert.ok(execution_id);
+      const {max_age_ms,approval_digest,policy_ref}=decision.evaluation;
+      assert.deepEqual({max_age_ms,approval_digest,policy_ref},installedPolicy);
+      assert.ok(observation.age_evidence.upper_age_ms<=max_age_ms);
+      const terminal=JSON.parse(receiver.prepare('SELECT body_jcs FROM automation_execution_command_terminal WHERE execution_id=? AND step_id=?')
+        .get(execution_id,'set-simulator').body_jcs);
+      assert.equal(terminal.state.outcome,'succeeded');
+      assert.equal(terminal.completion_achieved,'effect_verified');
+      const writes=publisher.prepare(`SELECT w.started_tick,r.body_jcs FROM command_final_admission a
+        JOIN command_dispatch_write d USING(permit_id)
+        JOIN execution_write_attempt w ON w.attempt_id=d.write_attempt_id
+        JOIN command_admission_source s ON s.command_id=a.command_id AND s.binding_id=a.binding_id
+        JOIN device_initial_ready r ON r.ready_id=s.ready_id
+        WHERE a.command_id=? AND r.ready_id=?`).all(terminal.command_ref.object_id,postArm.targetReady.id);
+      assert.equal(writes.length,1);
+      const ready=JSON.parse(writes[0].body_jcs),started=BigInt(writes[0].started_tick);
+      assert.ok(BigInt(ready.selected_tick_ns)<=started&&started<BigInt(ready.expires_tick_ns));
+      const settled=publisher.prepare('SELECT body_jcs,body_digest FROM command_settlement WHERE command_id=?').get(terminal.command_ref.object_id);
+      const result=JSON.parse(settled.body_jcs);
+      assert.equal(digest(result),settled.body_digest);
+      assert.equal(result.record_digest,terminal.record_ref.digest);
+      assert.equal(result.state_digest,terminal.state_ref.digest);
+      assert.equal(result.module_settlement.module_settled,true);
+      const effect=publisher.prepare("SELECT origin_jcs FROM device_source_event WHERE json_extract(origin_jcs,'$.payload.value.value')=31").all();
+      assert.equal(effect.length,1);
+      const actual=JSON.parse(effect[0].origin_jcs);
+      assert.equal(actual.source_key.source_stream_id,targetDevice);
+      assert.equal(actual.payload.value.write_sequence,'1');
+      const commit=receiver.prepare('SELECT notification_jcs FROM automation_execution_commit WHERE execution_id=?').get(execution_id);
+      assert.equal(JSON.parse(commit.notification_jcs).event_id,execution_id+'.completed');
+    }else{
+      assert.equal(disposition,'protected');
+      assert.equal(reason,'event_age_policy_unconfigured');
+      assert.equal(decision.run_revision_before,decision.run_revision_after);
+      assert.equal(execution_id,null);
+    }
+    assert.equal(receiver.prepare('SELECT count(*) AS n FROM automation_execution').get().n,eventDispatch?1:0);
+    assert.equal(publisher.prepare('SELECT count(*) AS n FROM automation_command_adjudication').get().n,eventDispatch?1:0);
   }
   assert.equal(receiver.prepare('SELECT count(*) AS n FROM subscription_reconcile_inbox WHERE event_id IS NOT NULL').get().n,postArm?2:1);
   assert.deepEqual(receiver.prepare('PRAGMA foreign_key_check').all(),[]);

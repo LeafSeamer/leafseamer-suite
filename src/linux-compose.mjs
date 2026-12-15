@@ -16,6 +16,7 @@ const certificate=runtime+'/tls/certificate.pem',privateKey=runtime+'/tls/privat
 const clockKey=runtime+'/clock-public.pem',clockExchange='/run/leafseamer-clock';
 const pairingMount=runtime+'/pairing';
 const pairingInbox='/run/leafseamer-first-pairing';
+const policyInbox='/run/leafseamer-publication-policy';
 const workerChannelMount='/run/leafseamer-worker';
 const referenceMount=runtime+'/reference-source';
 export const composePairingLabel='io.leafseamer.pairing-inputs';
@@ -115,6 +116,46 @@ function verifyEventLimits(approval){
     sources.add(key);
   }
 }
+function verifyPublicationApproval(bytes,scope){
+  need(bytes.length<=16384,'compose_publication_policy');
+  let approval;
+  try{approval=JSON.parse(bytes);}catch{fail('compose_publication_policy');}
+  const target=approval?.policy_ref?.scope;
+  need(['leafseamer.publication-policy-approval/1','leafseamer.publication-policy-approval/2'].includes(approval?.format)&&
+    approval.policy_ref?.kind==='policy'&&fields(target,'authority_service_id,database_instance_id')&&
+    target.authority_service_id===scope.service_id&&target.database_instance_id===scope.database_instance_id&&
+    bytes.equals(Buffer.from(canonical(approval))),'compose_publication_policy');
+  if(approval.format==='leafseamer.publication-policy-approval/2')verifyEventLimits(approval);
+  return approval;
+}
+
+// 只投递管理员已审阅的规范原件。目录改名后只读挂载才可见完整文件。
+export function installComposePublicationPolicy(plan,output,file,expected){
+  const code='compose_publication_policy';
+  need(process.platform==='linux'&&process.geteuid()===0&&plan.pairing?.seamer?.await_publication_policy===true,code);
+  const directory=existing(output,'directory')+'/publication-policy';
+  rootControlledParents(directory+'/installed',code);
+  const generated=renderLinuxCompose(plan,output);
+  need(readDeploymentFile(output+'/compose.json',65536).equals(Buffer.from(generated['compose.json'])),code);
+  const bytes=readDeploymentFile(absolute(file),16384);
+  need('sha256:'+crypto.createHash('sha256').update(bytes).digest('hex')===expected,'compose_pairing_digest');
+  const approval=verifyPublicationApproval(bytes,plan.seamer);
+  need(approval.format==='leafseamer.publication-policy-approval/2'&&
+    approval.event_age_limits.every(limit=>limit.authority_id===plan.controller.service_id),code);
+  const once=output+'/.publication-policy-submitted',stage=once+'/pending';
+  need(fs.readdirSync(directory).length===0,'compose_publication_policy_submitted');
+  try{fs.mkdirSync(once,{mode:0o700});}catch(error){
+    if(error.code==='EEXIST')fail('compose_publication_policy_submitted');
+    throw error;
+  }
+  fs.mkdirSync(stage,{mode:0o700});
+  fs.writeFileSync(stage+'/approval.json',bytes,{flag:'wx',mode:0o444,flush:true});
+  fs.chmodSync(stage+'/approval.json',0o444);
+  fs.chmodSync(stage,0o555);
+  fs.renameSync(stage,directory+'/installed');
+  return {event:'publication_policy_submitted',generation_id:plan.cgroup.generation_id,approval_sha256:expected};
+}
+
 export function verifyLinuxComposePairingInputs(plan,excluded=[]){
   if(!Object.hasOwn(plan,'pairing'))return null;
   need(process.platform==='linux'&&process.geteuid()===0&&plan.cgroup?.namespace==='private'&&
@@ -123,7 +164,8 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
   for(const [role,other] of [['controller','seamer'],['seamer','controller']]){
     const config=plan.pairing[role],scope=plan[role],peer=plan[other];
     const inbox=role==='seamer'&&config?.await_first_pairing===true;
-    need(fields(config,inbox?'await_first_pairing,directory,files':'directory,files')&&
+    const pending=role==='seamer'&&config?.await_publication_policy===true;
+    need(fields(config,(inbox?'await_first_pairing,':'')+(pending?'await_publication_policy,':'')+'directory,files')&&
       config.files&&typeof config.files==='object'&&!Array.isArray(config.files),'compose_pairing_scope');
     const entries=Object.entries(config.files);
     need(entries.length>=4&&entries.length<=20&&Object.hasOwn(config.files,'profile.json')&&
@@ -163,6 +205,7 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
       need(name.endsWith('.pem')&&Object.hasOwn(config.files,name),'compose_pairing_scope');
       referenced.add(name);
     }
+    if(pending)need(!Object.hasOwn(profile,'publication_policy')&&admin.local_event_bindings===true,'compose_publication_policy');
     for(const key of ['publication_policy','arm_admission_policy']){
       if(!Object.hasOwn(profile,key))continue;
       const policy=profile[key];
@@ -172,18 +215,7 @@ export function verifyLinuxComposePairingInputs(plan,excluded=[]){
       const name=policy.approval_file.slice(pairingMount.length+1);
       need(name.endsWith('.json')&&!referenced.has(name)&&Object.hasOwn(config.files,name),'compose_pairing_scope');
       need(config.files[name]===policy.approval_sha256,'compose_pairing_digest');
-      if(key==='publication_policy'){
-        const bytes=approvalFiles.get(name);
-        need(bytes.length<=16384,'compose_publication_policy');
-        let approval;
-        try{approval=JSON.parse(bytes);}catch{fail('compose_publication_policy');}
-        const target=approval?.policy_ref?.scope;
-        need(['leafseamer.publication-policy-approval/1','leafseamer.publication-policy-approval/2'].includes(approval?.format)&&
-          approval.policy_ref?.kind==='policy'&&fields(target,'authority_service_id,database_instance_id')&&
-          target.authority_service_id===scope.service_id&&target.database_instance_id===scope.database_instance_id&&
-          bytes.equals(Buffer.from(canonical(approval))),'compose_publication_policy');
-        if(approval.format==='leafseamer.publication-policy-approval/2')verifyEventLimits(approval);
-      }
+      if(key==='publication_policy')verifyPublicationApproval(approvalFiles.get(name),scope);
       referenced.add(name);
     }
     need(referenced.size===entries.length,'compose_pairing_scope');
@@ -385,6 +417,10 @@ export function renderLinuxCompose(plan,output){
           service.command.push('--first-pairing-inbox',pairingInbox);
           service.volumes.push(bind(output+'/first-pairing',pairingInbox));
         }
+        if(role==='seamer'&&plan.pairing.seamer.await_publication_policy){
+          service.command.push('--publication-policy-inbox',policyInbox);
+          service.volumes.push(bind(output+'/publication-policy',policyInbox));
+        }
       }
     }
   }
@@ -406,6 +442,10 @@ export function writeLinuxComposeDeployment(plan,output){
   fs.mkdirSync(output,{mode:0o755});
   if(Object.hasOwn(plan,'bootstrap'))for(const role of ['controller','seamer'])fs.mkdirSync(output+'/bootstrap-'+role,{mode:0o755});
   if(plan.pairing?.seamer.await_first_pairing)fs.mkdirSync(output+'/first-pairing',{mode:0o755});
+  if(plan.pairing?.seamer.await_publication_policy){
+    fs.mkdirSync(output+'/publication-policy',{mode:0o755});
+    fs.chmodSync(output+'/publication-policy',0o755);
+  }
   // Compose 文件最后落盘，只有完整生成后才出现可启动入口。
   for(const [name,bytes] of Object.entries(files))fs.writeFileSync(output+'/'+name,bytes,{flag:'wx',mode:0o644});
 }

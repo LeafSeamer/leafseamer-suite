@@ -9,6 +9,7 @@ import {createInstallationStore,openInstallationStore} from './installation-stor
 import {composeServiceStorage,openLinuxComposeHost,openLinuxComposeRecoveryRetirementHost} from './linux-compose-host.mjs';
 import {requireValue as need} from './import-input.mjs';
 import {prepareComposeGui,readDeploymentFile} from './linux-ingress.mjs';
+import {installComposePublicationPolicy} from './linux-compose.mjs';
 
 const usage=`Usage:
   leafseamer-compose init-installation --installation DIR
@@ -17,6 +18,7 @@ const usage=`Usage:
   leafseamer-compose init-controller-storage --data-dir DIR --image DIGEST
   leafseamer-compose controller-storage-status --data-dir DIR --image DIGEST
   leafseamer-compose prepare-gui --plan FILE --output-parent DIR [--site-label LABEL]
+  leafseamer-compose install-publication-policy --plan FILE --generation DIR --approval-file FILE --approval-sha256 SHA256
   leafseamer-compose status --installation DIR
   leafseamer-compose run --installation DIR --plan FILE --generation DIR --controller-dist DIR
   leafseamer-compose retire --installation DIR --plan FILE --generation DIR
@@ -145,11 +147,13 @@ async function main(args){
   if(args.length===1&&args[0]==='--help'){process.stdout.write(usage);return 0;}
   const [action,...options]=args;
   const prepareGui=action==='prepare-gui';
+  const installPolicy=action==='install-publication-policy';
   need(process.platform==='linux'&&(prepareGui||process.geteuid()===0),'compose_admin_platform');
   const storage=['init-seamer-storage','init-controller-storage','seamer-storage-status','controller-storage-status'].includes(action);
   const installationOnly=action==='init-installation'||action==='status';
-  need(prepareGui||storage||installationOnly||['run','retire'].includes(action),'compose_admin_arguments');
-  const keys=prepareGui?['plan','output-parent','site-label']:storage?['data-dir','image','docker-socket','docker-pid-file']:
+  need(installPolicy||prepareGui||storage||installationOnly||['run','retire'].includes(action),'compose_admin_arguments');
+  const keys=installPolicy?['plan','generation','approval-file','approval-sha256']:
+    prepareGui?['plan','output-parent','site-label']:storage?['data-dir','image','docker-socket','docker-pid-file']:
     installationOnly?['installation']:['installation','plan','generation','docker-socket','docker-pid-file',
     ...(action==='run'?['controller-dist']:['selection-digest','runtime-generation'])];
   let parsed;
@@ -161,9 +165,15 @@ async function main(args){
   const {values,tokens}=parsed;
   const {'selection-digest':selectionDigest,'runtime-generation':runtimeGenerationId}=values;
   need(tokens.every(token=>token.kind==='option')&&new Set(tokens.map(token=>token.name)).size===tokens.length&&
-    Object.entries(values).every(([name,value])=>['site-label','image','selection-digest','runtime-generation'].includes(name)||value?.startsWith('/'))&&
+    Object.entries(values).every(([name,value])=>['site-label','image','selection-digest','runtime-generation','approval-sha256'].includes(name)||value?.startsWith('/'))&&
     (selectionDigest===undefined)===(runtimeGenerationId===undefined),
     'compose_admin_arguments');
+  if(installPolicy){
+    need(keys.every(key=>values[key]),'compose_admin_arguments');
+    const plan=JSON.parse(readDeploymentFile(values.plan,65536));
+    emit(installComposePublicationPolicy(plan,values.generation,values['approval-file'],values['approval-sha256']));
+    return 0;
+  }
   if(prepareGui){
     need(values.plan&&values['output-parent'],'compose_admin_arguments');
     const plan=JSON.parse(readDeploymentFile(values.plan,65536));

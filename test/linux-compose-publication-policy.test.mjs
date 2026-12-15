@@ -48,6 +48,15 @@ test('Compose 在部署前核对已固定的发布批准及其 Seamer 实例',{
   }
   const check=()=>verifyLinuxComposePairingInputs(plan);
   assert.ok(check().seamer);
+  plan.pairing.seamer.await_publication_policy=true;
+  assert.throws(check,{code:'compose_publication_policy'});
+  profiles.seamer.public_api.local_event_bindings=true;
+  pin('seamer','profile.json',canonical(profiles.seamer));
+  assert.ok(check().seamer);
+  delete plan.pairing.seamer.await_publication_policy;
+  plan.pairing.controller.await_publication_policy=true;
+  assert.throws(check,{code:'compose_pairing_scope'});
+  delete plan.pairing.controller.await_publication_policy;
   function install(bytes){
     const approval_sha256=pin('seamer','publication.json',bytes);
     profiles.seamer.publication_policy={approval_file:mount+'publication.json',approval_sha256};
@@ -60,6 +69,9 @@ test('Compose 在部署前核对已固定的发布批准及其 Seamer 实例',{
     const policy_ref={kind:'policy',scope,object_id:'publication',revision:'1',digest:digest(version===2?limits:'publication')};
     const approval={format:'leafseamer.publication-policy-approval/'+version,policy_ref,not_before_ns:'1',expires_ns:'2',...(version===2&&limits)};
     install(canonical(approval));
+    plan.pairing.seamer.await_publication_policy=true;
+    assert.throws(check,{code:'compose_publication_policy'});
+    delete plan.pairing.seamer.await_publication_policy;
     assert.ok(check().seamer['publication.json']);
     if(version===2){
       install(canonical({...approval,max_condition_nodes:9}));

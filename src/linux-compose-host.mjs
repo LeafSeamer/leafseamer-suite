@@ -205,6 +205,8 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
   const pairingInputs=verifyLinuxComposePairingInputs(plan);
   const inbox=plan.pairing?.seamer.await_first_pairing?path.join(generationDirectory,'first-pairing'):null;
   const inboxIdentity=inbox&&protectedPath(inbox,stat=>stat.isDirectory());
+  const policyInbox=plan.pairing?.seamer.await_publication_policy?path.join(generationDirectory,'publication-policy'):null;
+  const policyIdentity=policyInbox&&protectedPath(policyInbox,stat=>stat.isDirectory());
   const {driver,generation_id,namespace}=plan.cgroup??{};
   const privateNamespace=namespace==='private';
   const supervised=Object.hasOwn(plan,'bootstrap');
@@ -218,6 +220,7 @@ function composeHost({installationDirectory,installationStore=null,planFile,gene
     need(equal(clockInputs,verifyLinuxComposeClockInputs(plan))&&equal(pairingInputs,verifyLinuxComposePairingInputs(plan)),'compose_host_plan_changed');
     verifyLinuxComposeReferenceCapture(plan);
     if(inbox)need(equal(inboxIdentity,protectedPath(inbox,stat=>stat.isDirectory())),'compose_host_plan_changed');
+    if(policyInbox)need(equal(policyIdentity,protectedPath(policyInbox,stat=>stat.isDirectory())),'compose_host_plan_changed');
   }
   function verifyFiles(){
     need(equal(planIdentity,protectedPath(planFile,stat=>stat.isFile()))&&planBytes.equals(readDeploymentFile(planFile,65536))&&

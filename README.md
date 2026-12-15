@@ -260,6 +260,18 @@ NTS 采集先以当前独立认证区间校验证书，再对获准的 UDP 端�
 
 需要发布策略时，在 Seamer 的 `profile.json` 中设置 `publication_policy.approval_file` 和 `approval_sha256`。审批文件为 `/etc/leafseamer/pairing/` 下独立的 JSON 文件，其相同摘要必须列在 `pairing.seamer.files` 中。生成 Compose 配置前，宿主核对发布批准文件（`/1` 或 `/2`）的规范 JSON 字节，以及 `policy_ref.scope` 中的服务和数据库实例标识。出现 `compose_publication_policy` 时，应核对选用的文件是否为当前 Seamer 导出的或为该实例准备的发布批准，并保留批准原件的字节。对现场事件策略（`/2`），宿主还会重算来源列表与条件节点预算的摘要，核对登记引用、采集语义和最大年龄，并拒绝重复来源。Compose 单独只读挂载审批文件。Seamer 核对当前库身份、策略引用、认证时钟期限和审批原件，并在编译前核对绑定批准。运行中撤下或改写审批会锁存撤下状态。联调可设置 `LEAFSEAMER_TEST_COMPOSE_PUBLICATION=1` 验证拒绝路径。
 
+若来源在启动后才登记，可在计划的 `pairing.seamer` 中设置 `await_publication_policy: true`。Seamer 配对文件须启用 `public_api.local_event_bindings` 并省略静态 `publication_policy`。每个运行代使用全新的生成目录。宿主创建专用的 `publication-policy` 空目录，仅向 Seamer 只读挂载。
+
+启动并完成配对后，先批准当前来源绑定，经 Seamer 的 `prepare-publication-policy` 导出规范的 `/2` 文件。管理员审阅服务与数据库身份、Controller、来源登记、采集语义、年龄上限、条件预算和期限，核对导出摘要后，以 root 执行以下命令。`REVIEWED_SHA256` 取自已审阅原件，带 `sha256:` 前缀。
+
+```sh
+leafseamer-compose install-publication-policy \
+  --plan /etc/leafseamer/plan.json --generation /var/lib/leafseamer-compose/generation \
+  --approval-file /etc/leafseamer/reviewed.json --approval-sha256 "$REVIEWED_SHA256"
+```
+
+`publication_policy_submitted` 只确认本代投递成功。将草稿的 `policy_ref` 更新为原件中的精确引用再提交发布。Seamer 在使用时检查原件、登记与认证时钟，布防和派发仍分别核验。撤销时从宿主移走 `publication-policy/installed`，勿改写或放回。撤下、文件变更、失效或投递中断后保持保护，核对原代退役，再用新运行代和当前登记重新审阅。不得复用既有目录或清除投递标记。
+
 Linux 布防预检使用可选的 `arm_admission_policy`。其 `approval_file` 和 `approval_sha256` 指向同目录下另一份独立、只读挂载的 JSON 文件，原字节摘要也列入 `pairing.seamer.files`。文件采用规范 JSON，`format` 为 `leafseamer.arm-admission-approval/1`，包含 Seamer 的 `scope`、`profile_id`、`revision`、资格证据的 `qualification_ref`、允许的 `controller_scopes`、认证时间半开区间 `not_before_ns` 和 `expires_ns`。资格应覆盖整个允许规模。 `limits` 固定编译程序字节数、预检证据字节数、目标 Controller 数、设备动作数和来源数，键为 `artifact_bytes`、`preflight_bytes`、`controller_targets`、`device_actions` 和 `sources`。 `capacity` 与单次 `required` 均以十进制字符串给出 `logical_bytes`、`queue_slots`、`rows` 和 `work_units`。额度按逻辑资源计量，物理磁盘、排队和故障保障须取得相应环境证据。
 
 启用 `public_api.local_run_approvals` 后，人员可在 Seamer 回环 TLS 的 `/auth/local-run-approvals/v1` 使用 `create-arm-context` 和 `record-arm-preflight`。令牌须定向 Seamer，持有当前 `request.create`、`run.arm` 和 `run.read`，且人员认证仍在近期窗口内。先用 `ttl_ms` 和 `max_unique_requests` 建立上下文，再用 `run_id`、`expected_revision` 和 `context_id` 记录一次预检。每份原件占用一次上下文额度。 `can_arm` 只描述该期预检，额度持有与运行状态转换由后续布防事务完成。[Compose 预检联调](test/fixtures/linux-compose-first-pairing.mjs)

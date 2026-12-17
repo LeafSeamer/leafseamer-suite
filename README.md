@@ -461,6 +461,15 @@ Windows OBS 只读集成用例需要将 `LEAFSEAMER_OBS_PORTABLE_TEST_ROOT` 指�
 
 同一联调文件的 `obs_cut_wire_transport$` 用例使用独占的 OBS 便携实例，在两个空场景之间验证固定 Cut 传输。用例检查同步拒发、按 UUID 设置场景、匹配应答后发起的新读回以及相同目标重复提交仍产生新的四帧。该用例使用测试提供的许可复核回调。
 
+Windows 事件触发 Cut 验收沿用上述独占便携目录，并设置 `LEAFSEAMER_CONTROLLER_TEST_ROOT`、`LEAFSEAMER_SEAMER_TEST_ROOT` 和 `LEAFSEAMER_SUPERVISOR_DIST`。在新的 PowerShell 会话中单独启用下列用例。它会启动 OBS 并实际切换空场景，禁止指向正在使用的 OBS 目录。
+
+```powershell
+$env:LEAFSEAMER_OBS_EVENT_DISPATCH_TEST = '1'
+node --disallow-code-generation-from-strings --test --test-name-pattern 'closure_cleanup_successor_capture_events$' test/controller-materialization.integration.mjs
+```
+
+安装服务分别核验模拟器和 OBS 模块。人员确认场景目录后，Seamer 使用已批准的静态场景引用发布定义并布防。验收要求模拟器事件只触发一次目标派发，设置与查询的场景 UUID 一致，独立连接读回同一目标，Controller 释放资源，Seamer 保存完成通知并回到布防状态。测试使用临时数据库和测试信任域。
+
 将运行命令的筛选模式改为 `obs_cut_dispatch_guard$`，可在同样的便携实例上独立验证固定 Cut 编码和 Controller 写门。原生用例 `supervisor_create_module_obs$` 还会读取已确认目录生成的 Cut 编码，并把它交给同一个写门验证。写入用例使用合成派发授权，确认关闭写门时场景保持不变，放行时一次许可只进入一次实际 OBS 写出口，并核对设置与读回的完整四帧。
 
 上游兼容检查入口为`node scripts/check-tuf-upstream.mjs <固定源码检出目录>`；先按该提交的package-lock安装测试依赖并构建。入口核对固定提交及源码未变，把该提交的客户端测试映射到本仓实际补丁产物；上游测试依赖只供本地验证，不进入Suite运行包。

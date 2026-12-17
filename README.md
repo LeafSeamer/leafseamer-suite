@@ -470,6 +470,11 @@ node --disallow-code-generation-from-strings --test --test-name-pattern 'closure
 
 安装服务分别核验模拟器和 OBS 模块。人员确认场景目录后，Seamer 使用已批准的静态场景引用发布定义并布防。验收要求模拟器事件只触发一次目标派发，设置与查询的场景 UUID 一致，独立连接读回同一目标，Controller 释放资源，Seamer 保存完成通知并回到布防状态。测试使用临时数据库和测试信任域。
 
+浏览器验收还需将 `LEAFSEAMER_PLAYWRIGHT_MODULE`、`LEAFSEAMER_BROWSER_EXECUTABLE` 和 `LEAFSEAMER_BROWSER_ARTIFACTS` 分别设为 Playwright 模块、Edge 程序和独立截图目录的绝对路径。两条用例请分开运行。
+
+- 事件用例增加 `LEAFSEAMER_PUBLICATION_GUI_TEST_ROOT` 指向 GUI 仓库。浏览器在已有批准下改选固定场景、保存并发布，读取版本后由服务联测布防并触发。
+- 新会话保留制品和便携目录路径，设置 `LEAFSEAMER_GUI_TEST_ROOT` 指向独立的 GUI 构建目录，用 `supervisor_create_module_obs_cut_command$` 筛选手动用例。浏览器确认本次连接的目录，核验保护态和单独开闸后的手动命令。该用例重新生成 GUI 的 dist，须使用测试专用副本。
+
 将运行命令的筛选模式改为 `obs_cut_dispatch_guard$`，可在同样的便携实例上独立验证固定 Cut 编码和 Controller 写门。原生用例 `supervisor_create_module_obs$` 还会读取已确认目录生成的 Cut 编码，并把它交给同一个写门验证。写入用例使用合成派发授权，确认关闭写门时场景保持不变，放行时一次许可只进入一次实际 OBS 写出口，并核对设置与读回的完整四帧。
 
 上游兼容检查入口为`node scripts/check-tuf-upstream.mjs <固定源码检出目录>`；先按该提交的package-lock安装测试依赖并构建。入口核对固定提交及源码未变，把该提交的客户端测试映射到本仓实际补丁产物；上游测试依赖只供本地验证，不进入Suite运行包。

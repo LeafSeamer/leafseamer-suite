@@ -763,7 +763,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     const build=spawnSync(process.execPath,[path.join(guiRoot,'scripts/build.mjs'),'--config',config,...(browserTransfer?['--out-dir',directory]:[])],{cwd:guiRoot,encoding:'utf8',windowsHide:true});
     assert.equal(build.status,0,build.stderr);
     gui={root:guiRoot,directory,...(browserTransfer&&{transfer:true}),capability_request:path.join(root,'gui-capability-request.json'),capability_result:path.join(root,'gui-capability-result.json'),control:mode.endsWith('_successor_control'),revoke_request:path.join(root,'gui-revoke-request'),revoke_result:path.join(root,'gui-revoke-result.json')};
-    if(obsCommand)gui.obs=Object.fromEntries(['ready','opened','submitted','settled','checked','disconnected'].map(phase=>[phase,path.join(root,'obs-browser-'+phase)]));
+    if(obsCommand)gui.obs=Object.fromEntries(['confirmed','ready','opened','submitted','settled','checked','disconnected'].map(phase=>[phase,path.join(root,'obs-browser-'+phase)]));
     if(obsRecovery)gui.obs.recovery=true;
   }
   let automationPeer=null,automationMaterials=null;
@@ -883,11 +883,12 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   if(obs){
     let browserCheck;
     if(gui?.obs){
-      await waitFor(()=>frames.some(f=>f.event==='obs-cut-execution-bound'||f.event==='unavailable')||child.exitCode!==null);
+      await waitFor(()=>frames.some(f=>f.event==='obs-scene-review'||f.event==='unavailable')||child.exitCode!==null);
       const endpoint=frames.find(f=>f.event==='gui-endpoint');assert.ok(endpoint);
-      const shown=frames.find(f=>f.event==='obs-cut-packet'),catalog=frames.find(f=>f.event==='obs-scene-confirmed');
-      assert.ok(shown&&catalog,JSON.stringify(frames.map(({event,code})=>({event,code}))));
-      const scene=catalog.ready.entries.find(entry=>entry.obs_scene_uuid===shown.target),input=path.join(root,'gui-obs-browser.json');
+      const review=frames.find(f=>f.event==='obs-scene-review');
+      assert.ok(review,JSON.stringify(frames.map(({event,code})=>({event,code}))));
+      assert.deepEqual([review.denied,review.csrf,review.stale],[403,401,409]);
+      const scene=review.target,input=path.join(root,'gui-obs-browser.json');
       fs.writeFileSync(input,JSON.stringify({...endpoint,...gui.obs,scene:scene.display_name,scene_id:scene.scene_id,
         artifact_directory:process.env.LEAFSEAMER_BROWSER_ARTIFACTS}));
       const driver=spawn(process.execPath,[path.join(gui.root,'test/controller-obs-browser-check.mjs'),process.env.LEAFSEAMER_PLAYWRIGHT_MODULE,
@@ -2233,7 +2234,7 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
     assert.equal(confirmed.stale,'obs_scene_confirmation_stale');
     assert.equal(confirmed.conflict,'obs_scene_confirmation_conflict');
     assert.deepEqual(confirmed.ready,{...directory,status:'ready',binding_revision:'2'});
-    assert.deepEqual(confirmed.replayed,confirmed.ready);
+    if(!gui?.obs)assert.deepEqual(confirmed.replayed,confirmed.ready);
     assert.equal(confirmed.current.status,200);
     assert.deepEqual(confirmed.current.body.data,confirmed.ready);
     if(obsCut){
@@ -2576,7 +2577,8 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
       const record=JSON.parse(body_jcs);
       assert.equal(approval_id,directory.collection_ref);
       assert.equal(session_id,confirmed.actor.session_id);
-      assert.equal(request_id,'obs.confirm');
+      if(gui?.obs)assert.equal(request_id,confirmed.actor.request_id);
+      else assert.equal(request_id,'obs.confirm');
       assert.equal(record.actor.principal_id,confirmed.actor.principal_id);
       assert.deepEqual(record.catalog,directory);
       assert.equal(record.catalog_digest,digestValue(directory));

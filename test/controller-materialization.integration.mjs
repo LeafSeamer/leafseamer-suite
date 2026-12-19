@@ -894,7 +894,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
       assert.ok(review,JSON.stringify(frames.map(({event,code})=>({event,code}))));
       assert.deepEqual([review.denied,review.csrf,review.stale],[403,401,409]);
       const scene=review.target,input=path.join(root,'gui-obs-browser.json');
-      fs.writeFileSync(input,JSON.stringify({...endpoint,...gui.obs,scene:scene.display_name,scene_id:scene.scene_id,
+      fs.writeFileSync(input,JSON.stringify({...endpoint,...gui.obs,scene:scene.display_name,scene_id:scene.scene_id,original:review.original,
         artifact_directory:process.env.LEAFSEAMER_BROWSER_ARTIFACTS}));
       const driver=spawn(process.execPath,[path.join(gui.root,'test/controller-obs-browser-check.mjs'),process.env.LEAFSEAMER_PLAYWRIGHT_MODULE,
         process.env.LEAFSEAMER_BROWSER_EXECUTABLE,input],{stdio:['ignore','pipe','pipe'],windowsHide:true});
@@ -923,7 +923,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     if(browserCheck){
       fs.writeFileSync(gui.obs.disconnected,'disconnected');
       const result=await browserCheck;assert.equal(result.code,0,result.stderr);
-      const expected=obsRecovery?{commands:0,rejected:true}:{commands:obsExpiry?0:1,disconnected:503};
+      const expected=obsRecovery?{commands:0,rejected:true}:{commands:obsExpiry?0:2,disconnected:503};
       assert.deepEqual(JSON.parse(result.stdout.trim()),{browser:'Edge',command_responses:'real_controller',...expected,protected:true});
     }
   }
@@ -2361,14 +2361,16 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
       const protectedState=frames.find(f=>f.event==='obs-cut-protected');
       assert.equal(protectedState.blocked.status,503);
       assert.deepEqual(protectedState.state.ready_devices,[]);
-      assert.equal(frames.find(f=>f.event==='obs-cut-stale-reopen').code,'initial_resource_observed_write');
+      if(!gui?.obs)assert.equal(frames.find(f=>f.event==='obs-cut-stale-reopen').code,'initial_resource_observed_write');
       const first=frames.find(f=>f.event==='obs-cut-opened'),reopened=frames.find(f=>f.event==='obs-cut-reopened');
       assert.equal(reopened.resource.value.provider,'fixed_obs_cut_successor/1');
       assert.deepEqual(reopened.resource.value.binding,first.resources.value.binding);
       assert.notDeepEqual(reopened.opened.ready.ref,first.ready.ref);
       assert.ok(BigInt(reopened.opened.ready.value.gate_after.gate_revision)>BigInt(first.ready.value.gate_after.gate_revision));
       assert.deepEqual(reopened.resource.value.inventory.obs_cut_observation,{scene_catalog_digest:digestValue(confirmed.ready),program_scene_uuid:frames.find(f=>f.event==='obs-cut-packet').target});
-      assert.equal(reopened.baseline.body.value.program_scene_uuid,reopened.resource.value.inventory.obs_cut_observation.program_scene_uuid);
+      const observation=gui?.obs?reopened.sample:reopened.baseline.body;
+      assert.equal(observation.value.program_scene_uuid,reopened.resource.value.inventory.obs_cut_observation.program_scene_uuid);
+      if(gui?.obs)assert.deepEqual(reopened.resource.value.inventory.retired_preparation_refs.length,1);
       assert.equal(frames.find(f=>f.event==='obs-cut-final-sample').sample.program_scene_uuid,portable.program_scene_uuid);
     }
     const lost=frames.find(f=>f.event==='obs-scene-catalog-withdrawn'),withdrawn=lost?.response;

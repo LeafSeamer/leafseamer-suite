@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {canonical,digest,requireValue as need} from './import-input.mjs';
 import {captureInstallationPeer,createInstallationChannel} from './local-peer.mjs';
 import {serveInstallationClient} from './local-import.mjs';
+import {loadVerifiedDistributionModule} from './backup-domain-verification.mjs';
 
 const hash=bytes=>'sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
 const endpoint=()=>({pipe_suffix:crypto.randomUUID(),channel_id:crypto.randomUUID()});
@@ -44,12 +45,70 @@ export async function prepareWindowsControllerInstallation({store,service_id,dat
   function serve(config,pid,registration_id){
     need(!used.has(config)&&Number.isSafeInteger(pid)&&pid>0&&pid!==process.pid&&typeof registration_id==='string',invalid);
     used.add(config);
-    const channel=createInstallationChannel({name:'\\\\.\\pipe\\LeafSeamer.Install.'+config.pipe_suffix,
-      peer:captureInstallationPeer(pid),server:true});
+    const client=captureInstallationPeer(pid);
+    store.assertControllerClient(registration_id,service_id,client.descriptor.user_sid,config===reader?'reader':'coordinator');
+    const channel=createInstallationChannel({name:'\\\\.\\pipe\\LeafSeamer.Install.'+config.pipe_suffix,peer:client,server:true});
     try{return serveInstallationClient({store,registration_id,channel_id:config.channel_id,channel,request_idle_ms:90000});}
     catch(error){channel.close();throw error;}
   }
   return Object.freeze({windows_installation,coordinator:Object.freeze(coordinator),
     serveReader:(corePid,registration)=>serve(reader,corePid,registration),
     serveCoordinator:(supervisorPid,registration)=>serve(coordinator,supervisorPid,registration)});
+}
+
+// 入口只供持有已核验部署配置的本机宿主使用。宿主负责时钟应答和人员操作的调度。
+export async function startInstalledWindowsController({store,distribution,dataDir,generationDirectory,
+  profile,intake_refs,readerRegistration,coordinatorRegistration,host='127.0.0.1',port,onCoreOutput}){
+  const invalid='windows_controller_start';
+  const launch=structuredClone(profile),refs=structuredClone(intake_refs);
+  need(process.platform==='win32'&&path.isAbsolute(dataDir)&&path.isAbsolute(generationDirectory)&&
+    path.isAbsolute(distribution.directory)&&typeof onCoreOutput==='function'&&
+    ['127.0.0.1','::1'].includes(host)&&Number.isInteger(port)&&port>0&&port<=65535&&
+    launch?.format==='leafseamer.controller-standalone-profile/1'&&!Object.hasOwn(launch,'windows_installation'),invalid);
+  const {service_id,database_instance_id}=launch.bootstrap;
+  const sid=captureInstallationPeer(process.pid).descriptor.user_sid;
+  store.assertControllerClient(readerRegistration,service_id,sid,'reader');
+  store.assertControllerClient(coordinatorRegistration,service_id,sid,'coordinator');
+  const supervisor=await loadVerifiedDistributionModule(structuredClone(distribution),'controller','process-host.mjs',invalid);
+  need(launch.bootstrap.artifact_manifest_ref.digest===supervisor.installedCoreDigest(),invalid);
+  fs.mkdirSync(generationDirectory,{mode:0o700});
+  const installed=await prepareWindowsControllerInstallation({store,service_id,database_instance_id,
+    intake_refs:refs,binding_file:path.join(generationDirectory,'installation.json')});
+  const standaloneProfile=path.join(generationDirectory,'standalone.json');
+  const bytes=Buffer.from(canonical({...launch,windows_installation:installed.windows_installation}));
+  need(bytes.length<=65536,invalid);
+  fs.writeFileSync(standaloneProfile,bytes,{mode:0o600,flag:'wx',flush:true});
+  const runtime=await supervisor.startProcessHost({dataDir,host,port,bootstrapPolicy:launch.bootstrap,
+    standaloneProfile,installationPeer:installed.coordinator,onCoreOutput});
+  let reader,coordinator,closing=false,readerLost=false;
+  function withdraw(){
+    readerLost=true;
+    coordinator?.close();
+  }
+  async function release(){
+    closing=true;
+    reader?.close();coordinator?.close();
+    await Promise.allSettled([reader?.done,coordinator?.done]);
+  }
+  const exited=runtime.exited.finally(release);
+  exited.catch(()=>{});
+  function close(){
+    closing=true;
+    runtime.close();
+    return exited;
+  }
+  const {containment}=runtime;
+  try{
+    need(containment.bootstrap_authenticated&&!closing,invalid);
+    reader=installed.serveReader(containment.core_pid,readerRegistration);
+    reader.done.then(withdraw,withdraw);
+    return Object.freeze({containment,exited,close,readerDone:reader.done,
+      beginMaterialization(){
+        need(!closing&&!readerLost&&!coordinator,invalid);
+        store.assertControllerClient(readerRegistration,service_id,sid,'reader');
+        coordinator=installed.serveCoordinator(containment.supervisor_pid,coordinatorRegistration);
+        coordinator.done.catch(()=>{});
+        return Object.freeze({done:coordinator.done});
+      }});
+  }catch(error){await close();throw error;}
 }

@@ -453,6 +453,14 @@ export function openInstallationStore(dataDirectory) {
         });
         for(const binding of clientBindings)if(binding.registrationId===registrationId)binding.close();return result;
       },
+      assertControllerClient(registrationId,serviceId,sid,channel){
+        need(clientId(registrationId)&&clientId(serviceId)&&['reader','coordinator'].includes(channel),'import_client_policy');
+        const policy=clientPolicy(registrationId);
+        const permissions=channel==='reader'?['intake.query']:['intake.query','materialization.verify'];
+        need(policy.role==='launch_coordinator'&&policy.user_sid===sid&&
+          policy.target_authority_service_ids.length===1&&policy.target_authority_service_ids[0]===serviceId&&
+          canonical([...policy.permissions].sort())===canonical(permissions),'import_peer_unauthorized');
+      },
       bindImportClient(channel,registrationId,{validationPolicyRef=null,readerSids=[],platformProfileRef=null}={}){
         need(clientId(registrationId),'import_client_policy');let released=false;const attachments=new Map();let attachmentCount=0;
         const selectedPolicy=validationPolicyRef===null?null:canonical(validationPolicyRef);

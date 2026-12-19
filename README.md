@@ -487,6 +487,21 @@ product15 手动用例由浏览器发出独立准备请求。服务完成当前�
 
 #### Windows 独立 Controller 安装服务
 
+受保护的 Windows x64 安装宿主可以直接从 `@leafseamer/suite/windows-controller-installation` 调用 `startInstalledWindowsController`。使用已经核验、禁止现场进程写入的发行目录，预先保护本代目录的父目录。安装宿主和 Controller 使用同一本机运行身份。安装库必须已批准两个仅限该 Controller 的独立注册，具体权限见下文。
+
+```js
+const runtime = await startInstalledWindowsController({
+  store, distribution, dataDir, generationDirectory, profile, intake_refs,
+  readerRegistration, coordinatorRegistration, port, onCoreOutput
+});
+```
+
+`distribution` 包含 Controller 发行目录 `directory` 和经批准的清单摘要 `manifest_sha256`。`dataDir` 指向已初始化的独立实例。`generationDirectory` 是尚不存在的本代绝对路径。传入仅包含本站配置的 `profile`，宿主按实际安装内容生成 `windows_installation`。宿主在启动前核对发行清单、目标实例和注册分工，自动按监督回执建立核心查询通道。
+
+`runtime.containment` 只证明进程已受监督。宿主通过 `onCoreOutput` 按行接收核心输出，按既定认证时钟流程答复挑战并等待 `listening`。管理员须持有 `extension.manage` 并通过近期认证。首次物化前由宿主调用一次 `runtime.beginMaterialization()`，接着通过本机管理入口提交符合要求的启动请求。监视返回的 `done` 及 `runtime.readerDone`。查询注册撤销或查询通道丢失会关闭物化管道。停机等待 `runtime.close()`，核对退出回执中的本代标识、退出状态和剩余进程数，再关闭安装库。异常退出通过 `runtime.exited` 观察。
+
+**使用独立命令行监督器时的接入方式**
+
 安装宿主从已核验的 `@leafseamer/suite/windows-controller-installation` 调用 `prepareWindowsControllerInstallation({store,service_id,database_instance_id,intake_refs,binding_file})`。指定 Controller 的服务与数据库标识、1 至 4 个已封存的完整引用和本代新文件的绝对路径。宿主预先保护该目录，限制读取且只允许安装宿主写入。函数逐项核对当前物化结果并释放临时租约，以独占创建方式写入本代绑定。将返回的 `windows_installation` 原样写入受保护的独立启动配置。评估器凭据另行配置。
 
 1. 预先为同一目标批准两个独立的 `launch_coordinator` 注册。核心只授予 `intake.query`，监督器授予 `intake.query` 和 `materialization.verify`。

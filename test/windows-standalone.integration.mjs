@@ -13,7 +13,7 @@ import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import Database from 'better-sqlite3';
 import {createInstallationStore,openInstallationStore} from '../dist/installation-store.mjs';
-import {prepareWindowsControllerInstallation} from '../dist/windows-controller-installation.mjs';
+import {prepareWindowsControllerInstallation,startInstalledWindowsController} from '../dist/windows-controller-installation.mjs';
 import {captureInstallationPeer} from '../dist/local-peer.mjs';
 import {authorizeFixture} from './fixtures/release-authorization.mjs';
 import {artifactFixture,zipFixture,digestValue} from './fixtures/artifact-package.mjs';
@@ -121,6 +121,10 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
   }
   const run={child,exit:once(child,'close'),frames,output};children.add(run);
   if(attach)attach(await waitFor(()=>output.find(frame=>frame.event==='process_contained'),()=>JSON.stringify({frames,output})));
+  await answerClock(frames,invalidClock);
+  return run;
+ }
+ async function answerClock(frames,invalidClock=false){
   const challenge=await waitFor(()=>frames.find(frame=>frame.event==='authentication_clock_challenge'),()=>JSON.stringify(frames));
   assert.equal(challenge.database_instance_id,identity.database_instance_id);
   const {digest:oldRuntime,...runtimeBody}=issued.runtime,{digest:oldHealth,...healthBody}=issued.health;
@@ -133,7 +137,6 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
   const format='leafseamer.authentication-clock-evidence/1',evidence={policy:issued.policy,runtime,health};
   const signature=crypto.sign(null,Buffer.from(format+'\0'+canonical(evidence)),privateKey).toString('base64url');
   fs.renameSync(file('clock-next.json',canonical({format,evidence,signature})),evidenceFile);
-  return run;
  }
  async function rejected(config,settings){
   const run=await boot(config,settings);assert.notEqual((await run.exit)[0],0);
@@ -175,6 +178,7 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
    Authorization:'Bearer '+JSON.parse(token.body).data.access_token}});
   assert.equal(session.status,200);
   assert.equal(JSON.parse(session.body).data.principal_id,principal.principal_id);
+  return {...headers,Cookie:signIn.headers['set-cookie'][0].split(';')[0],'X-CSRF-Token':signIn.headers['x-csrf-token']};
  }
  await verifySignIn();
  const start=()=>request(origin,ca,'/auth/local-extension/v1',{method:'POST',headers,body:canonical({operation:'start',request:{}})});
@@ -218,6 +222,59 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
  assert.equal((await stop(restarted))[0],0);
  assert.ok(restarted.output.some(value=>value.event==='process_group_empty'&&value.stop_requested&&!value.forced));
  assert.deepEqual(exitedGroups(),[0,0,0,0]);
+ await reader.done.catch(()=>{});
+ store.registerClient({client_registration_id:'supervisor.verify',role:'launch_coordinator',
+   user_sid:captureInstallationPeer(process.pid).descriptor.user_sid,target_authority_service_ids:[identity.service_id],
+   permissions:['materialization.verify','intake.query'],approval_reference:'approval.synthetic'});
+ const directoryDist=path.join(controller,'dist'),frames=[];
+ let pending='';
+ const options={store,distribution:{directory:directoryDist,manifest_sha256:digest(fs.readFileSync(path.join(directoryDist,'build-manifest.json')))},
+   dataDir:data,generationDirectory:path.join(root,'installed-host'),profile,port,
+   intake_refs:[store.sealedArtifact(key).intake_ref],readerRegistration:'core.intake',coordinatorRegistration:'supervisor.verify',
+   onCoreOutput(chunk){
+     pending+=chunk;
+     for(let at;(at=pending.indexOf('\n'))>=0;){
+       frames.push(JSON.parse(pending.slice(0,at)));pending=pending.slice(at+1);
+     }
+   }};
+ await assert.rejects(startInstalledWindowsController({...options,readerRegistration:'supervisor.verify'}),{code:'import_peer_unauthorized'});
+ await assert.rejects(startInstalledWindowsController({...options,distribution:{...options.distribution,manifest_sha256:digest('drift')}}),
+   {code:'windows_controller_start'});
+ assert.equal(fs.existsSync(options.generationDirectory),false);
+ const hosted=await startInstalledWindowsController(options);
+ try{
+   await answerClock(frames);
+   const live=await waitFor(()=>frames.find(frame=>frame.event==='listening'),()=>JSON.stringify(frames));
+   assert.equal(live.service_id,identity.service_id);assert.notEqual(live.service_boot_id,second.service_boot_id);
+   const admin=await verifySignIn();
+   const attempt=headers=>request(origin,ca,'/auth/local-extension/v1',{method:'POST',headers,body:canonical({operation:'start',request:{}})});
+   const forbidden=await attempt(admin);
+   assert.equal(forbidden.status,403);assert.equal(JSON.parse(forbidden.body).error,'extension_management_denied');
+   const manage=async(operation,input)=>{
+     const response=await request(origin,ca,'/auth/local-accounts/v1',{method:'POST',headers:admin,body:canonical({operation,request:input})});
+     assert.equal(response.status,200,response.body.toString());
+     return JSON.parse(response.body);
+   };
+   const who={principal_id:principal.principal_id},grant=await manage('read-permissions',who);
+   await manage('replace-permissions',{...who,request_id:crypto.randomUUID(),expected_revision:grant.revision,
+     permissions:[...grant.permissions,'extension.manage']});
+   const authorizedAdmin=await verifySignIn();
+   const materialization=hosted.beginMaterialization();
+   assert.throws(()=>hosted.beginMaterialization(),{code:'windows_controller_start'});
+   const invalid=await attempt(authorizedAdmin);
+   assert.equal(invalid.status,422,invalid.body.toString());
+   assert.equal(JSON.parse(invalid.body).error,'worker_launch_linux_input');
+   store.revokeClient('core.intake','revoke.reader');
+   await hosted.readerDone.catch(()=>{});
+   await materialization.done;
+   assert.throws(()=>hosted.beginMaterialization(),{code:'windows_controller_start'});
+ }finally{
+   const stopped=await hosted.close();
+   assert.equal(stopped.containment_id,hosted.containment.containment_id);
+   assert.ok(stopped.stop_requested&&!stopped.forced&&stopped.active_processes===0&&stopped.exitCode===0);
+ }
+ assert.throws(()=>hosted.beginMaterialization(),{code:'windows_controller_start'});
+ assert.deepEqual(exitedGroups(),[0,0,0,0,0]);
  }finally{
    reader?.close();await reader?.done.catch(()=>{});authorized?.session.close();store.close();
  }

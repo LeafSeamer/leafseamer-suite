@@ -475,6 +475,8 @@ node --disallow-code-generation-from-strings --test --test-name-pattern 'closure
 - 事件用例增加 `LEAFSEAMER_PUBLICATION_GUI_TEST_ROOT` 指向 GUI 仓库。浏览器在已有批准下改选固定场景、保存并发布，读取版本后由服务联测布防并触发。
 - 新会话保留制品和便携目录路径，设置 `LEAFSEAMER_GUI_TEST_ROOT` 指向独立的 GUI 构建目录，用 `supervisor_create_module_obs_cut_command$` 筛选手动用例。浏览器确认本次连接的目录，核验保护态和单独开闸后的手动命令。该用例重新生成 GUI 的 dist，须使用测试专用副本。
 
+product15 手动用例由浏览器发出独立准备请求。服务完成当前人员和评估器挑战、资源复核与开闸，随后浏览器点击切换。单独设置 `LEAFSEAMER_OBS_BROWSER_EXPIRY=1` 可验证到期不点击时页面禁用、控制回到保护态、独立读回场景未变及数据库零派发。另一次使用 `LEAFSEAMER_OBS_BROWSER_RECOVERY=1` 验证提交中断后查原与阻止受理。两个选项不能同时使用。
+
 将运行命令的筛选模式改为 `obs_cut_dispatch_guard$`，可在同样的便携实例上独立验证固定 Cut 编码和 Controller 写门。原生用例 `supervisor_create_module_obs$` 还会读取已确认目录生成的 Cut 编码，并把它交给同一个写门验证。写入用例使用合成派发授权，确认关闭写门时场景保持不变，放行时一次许可只进入一次实际 OBS 写出口，并核对设置与读回的完整四帧。
 
 上游兼容检查入口为`node scripts/check-tuf-upstream.mjs <固定源码检出目录>`；先按该提交的package-lock安装测试依赖并构建。入口核对固定提交及源码未变，把该提交的客户端测试映射到本仓实际补丁产物；上游测试依赖只供本地验证，不进入Suite运行包。

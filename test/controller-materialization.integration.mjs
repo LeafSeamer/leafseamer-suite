@@ -276,6 +276,8 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const obsAutomatic=mode===obsCutAutomaticMode;
   const obsCommand=mode===obsCutCommandMode,obsOpen=mode===obsCutOpenMode||obsCommand||obsAutomatic,obsCut=mode===obsCutMode||obsOpen,obs=mode===obsMode||obsCut;
   const obsRecovery=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_RECOVERY==='1';
+  const obsExpiry=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
+  if(obsExpiry)assert.ok(process.env.LEAFSEAMER_GUI_TEST_ROOT&&!obsRecovery&&!process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST);
   const obsInterruption=obsCommand?process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST:null;
   if(obsInterruption)assert.ok(!obsRecovery&&!process.env.LEAFSEAMER_GUI_TEST_ROOT&&['report','closure','settlement','no_request','no_write'].includes(obsInterruption));
   const recoverSettlement=obsInterruption==='settlement';
@@ -765,6 +767,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     gui={root:guiRoot,directory,...(browserTransfer&&{transfer:true}),capability_request:path.join(root,'gui-capability-request.json'),capability_result:path.join(root,'gui-capability-result.json'),control:mode.endsWith('_successor_control'),revoke_request:path.join(root,'gui-revoke-request'),revoke_result:path.join(root,'gui-revoke-result.json')};
     if(obsCommand)gui.obs=Object.fromEntries(['confirmed','ready','opened','submitted','settled','checked','disconnected'].map(phase=>[phase,path.join(root,'obs-browser-'+phase)]));
     if(obsRecovery)gui.obs.recovery=true;
+    if(obsExpiry)gui.obs.expiry=true;
   }
   let automationPeer=null,automationMaterials=null;
   const publicationGuiRoot=firstEnrollment?process.env.LEAFSEAMER_PUBLICATION_GUI_TEST_ROOT:null;
@@ -906,7 +909,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
       ({event,stage,code,cause,trigger:code==='SQLITE_CONSTRAINT_TRIGGER'?message:undefined}))));
     const {packet_hex,target,stale}=frames.find(f=>f.event==='obs-cut-packet');
     assert.equal(stale,'obs_cut_packet_stale_reference');
-    if(obsRecovery||obsInterruption){
+    if(obsExpiry||obsRecovery||obsInterruption){
       const sample=await (await load('obs-discovery.mjs')).inspectObsCut({port:portable.port,password:portable.password});
       assert.equal(sample.program_scene_uuid,obsInterruption&&(!unsent||obsResume)?target:portable.program_scene_uuid);
     }
@@ -918,7 +921,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     if(browserCheck){
       fs.writeFileSync(gui.obs.disconnected,'disconnected');
       const result=await browserCheck;assert.equal(result.code,0,result.stderr);
-      const expected=obsRecovery?{commands:0,rejected:true}:{commands:1,disconnected:503};
+      const expected=obsRecovery?{commands:0,rejected:true}:{commands:obsExpiry?0:1,disconnected:503};
       assert.deepEqual(JSON.parse(result.stdout.trim()),{browser:'Edge',command_responses:'real_controller',...expected,protected:true});
     }
   }
@@ -2274,6 +2277,23 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
       assert.deepEqual(inventory.external_resources,[accepted.approval.qualification.resource_ref]);
       assert.deepEqual(inventory.obs_cut_observation,{scene_catalog_digest:digestValue(confirmed.ready),program_scene_uuid:portable.program_scene_uuid});
       assert.equal(Object.hasOwn(inventory,'observed_write_sequence'),false);
+    }
+    if(obsExpiry){
+      const expired=frames.find(f=>f.event==='obs-ready-expired'),opened=frames.find(f=>f.event==='obs-cut-opened');
+      assert.equal(expired.state.phase,'closed');
+      assert.ok(BigInt(expired.tick)>=BigInt(opened.ready.value.expires_tick_ns));
+      assert.deepEqual(expired.state.ready_devices,[]);
+      assert.equal(expired.control.gate_state,'protected');
+      child.stdin.write('stop\n');assert.equal((await ended)[0],0);
+      const db=new Database(path.join(core,'controller.sqlite'),{readonly:true,fileMustExist:true});
+      try{
+        assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),1);
+        assert.equal(db.prepare('SELECT count(*) FROM command_admission_source').pluck().get(),0);
+        assert.equal(db.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),0);
+        assert.equal(db.prepare('SELECT count(*) FROM command_transmission_issue').pluck().get(),0);
+        assert.deepEqual(db.pragma('foreign_key_check'),[]);
+      }finally{db.close();}
+      return;
     }
     if(obsRecovery){
       const {response,replayed}=frames.find(f=>f.event==='obs-cut-browser-rejected');

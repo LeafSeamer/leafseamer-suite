@@ -276,7 +276,8 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const obsAutomatic=mode===obsCutAutomaticMode;
   const obsCommand=mode===obsCutCommandMode,obsOpen=mode===obsCutOpenMode||obsCommand||obsAutomatic,obsCut=mode===obsCutMode||obsOpen,obs=mode===obsMode||obsCut;
   const obsRecovery=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_RECOVERY==='1';
-  const obsExpiry=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
+  const obsWithdrawal=obsCommand&&process.env.LEAFSEAMER_OBS_EVALUATOR_WITHDRAWAL==='1';
+  const obsExpiry=obsWithdrawal||obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
   if(obsExpiry)assert.ok(process.env.LEAFSEAMER_GUI_TEST_ROOT&&!obsRecovery&&!process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST);
   const obsInterruption=obsCommand?process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST:null;
   if(obsInterruption)assert.ok(!obsRecovery&&!process.env.LEAFSEAMER_GUI_TEST_ROOT&&['report','closure','settlement','no_request','no_write'].includes(obsInterruption));
@@ -768,6 +769,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     if(obsCommand)gui.obs=Object.fromEntries(['confirmed','ready','opened','submitted','settled','checked','disconnected'].map(phase=>[phase,path.join(root,'obs-browser-'+phase)]));
     if(obsRecovery)gui.obs.recovery=true;
     if(obsExpiry)gui.obs.expiry=true;
+    if(obsWithdrawal)gui.obs.withdrawEvaluator=true;
   }
   let automationPeer=null,automationMaterials=null;
   const publicationGuiRoot=firstEnrollment?process.env.LEAFSEAMER_PUBLICATION_GUI_TEST_ROOT:null;
@@ -2281,7 +2283,12 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
     if(obsExpiry){
       const expired=frames.find(f=>f.event==='obs-ready-expired'),opened=frames.find(f=>f.event==='obs-cut-opened');
       assert.equal(expired.state.phase,'closed');
-      assert.ok(BigInt(expired.tick)>=BigInt(opened.ready.value.expires_tick_ns));
+      if(obsWithdrawal){
+        const withdrawn=frames.find(f=>f.event==='obs-evaluator-withdrawn');
+        assert.ok(BigInt(withdrawn.tick)<BigInt(opened.ready.value.expires_tick_ns));
+        assert.equal(withdrawn.state.phase,'closed');
+        assert.equal(withdrawn.control.gate_state,'protected');
+      }else assert.ok(BigInt(expired.tick)>=BigInt(opened.ready.value.expires_tick_ns));
       assert.deepEqual(expired.state.ready_devices,[]);
       assert.equal(expired.control.gate_state,'protected');
       child.stdin.write('stop\n');assert.equal((await ended)[0],0);
@@ -2613,7 +2620,7 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
         const [saved,digest]=business.prepare('SELECT body_jcs,body_digest FROM device_execution_binding').raw().get();
         assert.deepEqual(JSON.parse(saved),bound.value);
         assert.equal(digest,bound.ref.digest);
-        assert.equal(business.prepare("SELECT count(*) FROM device_module_frame WHERE message_type='EXECUTION_BOUND'").pluck().get(),2);
+        assert.equal(business.prepare("SELECT count(*) FROM device_module_frame WHERE message_type='EXECUTION_BOUND'").pluck().get(),gui?.obs?1:2);
         assert.equal(business.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='OPEN_GATE'").pluck().get(),repeatedCut?2:obsOpen?1:0);
         assert.equal(business.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),repeatedCut?2:obsInterruption&&obsInterruption!=='no_request'?1:0);
         assert.equal(business.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),repeatedCut?2:obsOpen?1:0);

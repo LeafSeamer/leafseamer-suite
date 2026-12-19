@@ -51,7 +51,9 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
   profile.bootstrap=policy;
   const operator={login:'role.test',password:'Synthetic-role-password-123'};
   const rebuild=process.env.LEAFSEAMER_OBS_INSTALLED_REBUILD==='1';
-  if(rebuild)profile.obs_cut_evaluators=[await provisionEvaluator(controller,core,root,runtime.devices[0],operator)];
+  const cut=process.env.LEAFSEAMER_OBS_INSTALLED_CUT==='1';
+  if(cut)assert.ok(!rebuild&&!gui.obs.recovery&&!gui.obs.expiry&&portable.directory.length===2);
+  if(rebuild||cut)profile.obs_cut_evaluators=[await provisionEvaluator(controller,core,root,runtime.devices[0],operator)];
   const client={role:'launch_coordinator',user_sid:captureInstallationPeer(process.pid).descriptor.user_sid,
     target_authority_service_ids:[identity.service_id],approval_reference:'approval.synthetic'};
   store.registerClient({...client,client_registration_id:'core.intake',permissions:['intake.query']});
@@ -77,7 +79,7 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     return {Cookie:session.headers['set-cookie'][0].split(';')[0],'X-CSRF-Token':session.headers['x-csrf-token']};
   }
   const launch_id=crypto.randomUUID();
-  const withControl=rebuild||process.env.LEAFSEAMER_OBS_INSTALLED_CONTROL==='1';
+  const withControl=rebuild||cut||process.env.LEAFSEAMER_OBS_INSTALLED_CONTROL==='1';
   let stopped,confirmation,browser,replacement;
   try{
     await answerClock(frames);
@@ -88,7 +90,7 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     const {principal_id}=await account('lookup-account',{login:'role.test'});
     const grant=await account('read-permissions',{principal_id});
     const permissions=[...new Set([...grant.permissions,'device.read',...(withControl?['control.read','control.acquire','control.release','request.create']:[])])];
-    if(rebuild)permissions.push('device.command','device.recover','command.read');
+    if(rebuild||cut)permissions.push('device.command','device.recover','command.read');
     else assert.ok(!permissions.includes('device.command'));
     if(permissions.length!==grant.permissions.length){
       await account('replace-permissions',{principal_id,request_id:crypto.randomUUID(),expected_revision:grant.revision,
@@ -108,7 +110,7 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     if(withControl){
       const input=path.join(root,'installed-browser.json');
       const spki=crypto.createHash('sha256').update(new crypto.X509Certificate(site.cert).publicKey.export({type:'spki',format:'der'})).digest('base64');
-      fs.writeFileSync(input,JSON.stringify({...gui.obs,origin,spki,installed:true,acquired,started:startedFile,expiry:rebuild,rebuild,
+      fs.writeFileSync(input,JSON.stringify({...gui.obs,origin,spki,installed:true,acquired,started:startedFile,expiry:rebuild,rebuild,cut,
         scene:portable.directory.find(scene=>scene.obs_scene_uuid!==portable.program_scene_uuid).display_name,
         artifact_directory:process.env.LEAFSEAMER_BROWSER_ARTIFACTS}));
       browser=promisify(execFile)(process.execPath,[path.join(gui.root,'test/controller-obs-browser-check.mjs'),
@@ -131,11 +133,13 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     assert.equal(catalog.status,'unconfirmed');
     assert.deepEqual(catalog.entries.map(({scene_id,...scene})=>scene),portable.directory);
     if(withControl){
-      if(rebuild)fs.writeFileSync(gui.obs.ready+'.available','available');
+      if(rebuild||cut)fs.writeFileSync(gui.obs.ready+'.available','available');
       fs.writeFileSync(startedFile,'started');
-      if(rebuild){
+      if(rebuild||cut){
         await marker(gui.obs.ready);
         fs.writeFileSync(gui.obs.opened,'opened');
+      }
+      if(rebuild){
         await marker(acquired+'.again');
         replacement=crypto.randomUUID();
         const next=await start(replacement);
@@ -143,10 +147,18 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
         fs.writeFileSync(gui.obs.ready+'.rebuilt','available');
       }
       const {stdout}=await browser;
-      assert.deepEqual(JSON.parse(stdout),{browser:'Edge',acquired:true,released:true,commands:0,...(rebuild&&{rebuilt:true})});
+      assert.deepEqual(JSON.parse(stdout),{browser:'Edge',acquired:true,released:true,commands:cut?1:0,...(rebuild&&{rebuilt:true})});
       confirmation=JSON.parse(fs.readFileSync(gui.obs.confirmed));
       assert.equal(confirmation.actor.principal_id,principal_id);
       assert.deepEqual(confirmation.ready,{...catalog,status:'ready',binding_revision:'2'});
+      if(cut){
+        const {inspectObsCut}=await import(pathToFileURL(path.join(controller,'dist/obs-discovery.mjs')).href);
+        const sample=await inspectObsCut({port:portable.port,password:portable.password});
+        const target=catalog.entries.find(entry=>entry.obs_scene_uuid!==portable.program_scene_uuid);
+        assert.equal(sample.program_scene_uuid,target.obs_scene_uuid);
+        const submitted=JSON.parse(fs.readFileSync(gui.obs.submitted));
+        assert.equal(submitted.body.parameters.scene_ref.scene_id,target.scene_id);
+      }
     }
   }finally{
     stopped=await hosted.close();
@@ -192,9 +204,11 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
       }
       assert.equal(new Set(records.map(row=>JSON.parse(row[2]).catalog.device_session_id)).size,2);
     }
-    assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),rebuild?2:0);
-    assert.equal(db.prepare('SELECT count(*) FROM command_admission_source').pluck().get(),0);
-    assert.equal(db.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),0);
-    assert.equal(db.prepare('SELECT count(*) FROM command_transmission_issue').pluck().get(),0);
+    assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),rebuild?2:cut?1:0);
+    assert.equal(db.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),cut?1:0);
+    assert.deepEqual(db.prepare('SELECT charged_bytes FROM command_transmission_issue').pluck().all(),cut?[52]:[]);
+    for(const table of ['command_admission_source','ca_command_initial','command_settlement','command_hold_release']){
+      assert.equal(db.prepare('SELECT count(*) FROM '+table).pluck().get(),cut?1:0,table);
+    }
   }finally{db.close();}
 }

@@ -12,6 +12,11 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import Database from 'better-sqlite3';
+import {createInstallationStore,openInstallationStore} from '../dist/installation-store.mjs';
+import {prepareWindowsControllerInstallation} from '../dist/windows-controller-installation.mjs';
+import {captureInstallationPeer} from '../dist/local-peer.mjs';
+import {authorizeFixture} from './fixtures/release-authorization.mjs';
+import {artifactFixture,zipFixture,digestValue} from './fixtures/artifact-package.mjs';
 
 const exec=promisify(execFile);
 const controller=process.env.LEAFSEAMER_CONTROLLER_TEST_ROOT;
@@ -102,7 +107,7 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
  const valid=file('standalone.json',canonical(profile)),invalid=file('manifest-drift.json',canonical({...profile,gui:{...profile.gui,manifest_sha256:digest('wrong')}}));
  await assert.rejects(invoke('supervise','--data-dir',data,'--port',String(port),'--standalone-profile',valid,'--pairing-profile',valid),
   error=>JSON.parse(error.stderr).error==='standalone_profile_conflict');
- async function boot(config,{invalidClock=false}={}){
+ async function boot(config,{invalidClock=false,attach}={}){
   const child=spawn(process.execPath,[cli,'supervise','--data-dir',data,'--port',String(port),'--standalone-profile',config,'--stdin-control','pipe'],
    {stdio:['pipe','pipe','pipe'],windowsHide:true});
   child.stdin.on('error',()=>{});
@@ -115,6 +120,7 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
    });
   }
   const run={child,exit:once(child,'close'),frames,output};children.add(run);
+  if(attach)attach(await waitFor(()=>output.find(frame=>frame.event==='process_contained'),()=>JSON.stringify({frames,output})));
   const challenge=await waitFor(()=>frames.find(frame=>frame.event==='authentication_clock_challenge'),()=>JSON.stringify(frames));
   assert.equal(challenge.database_instance_id,identity.database_instance_id);
   const {digest:oldRuntime,...runtimeBody}=issued.runtime,{digest:oldHealth,...healthBody}=issued.health;
@@ -171,13 +177,48 @@ test('Windows 安装入口独立启动已绑定 GUI 的 Controller，并保留�
   assert.equal(JSON.parse(session.body).data.principal_id,principal.principal_id);
  }
  await verifySignIn();
+ const start=()=>request(origin,ca,'/auth/local-extension/v1',{method:'POST',headers,body:canonical({operation:'start',request:{}})});
+ assert.equal((await request(origin,ca,'/auth/local-extension/v1')).status,404);
  assert.equal((await stop(active))[0],0);
  assert.ok(active.output.some(value=>value.event==='process_group_empty'&&value.stop_requested&&!value.forced));
- const restarted=await boot(valid),second=await waitFor(()=>restarted.frames.find(frame=>frame.event==='listening'),()=>JSON.stringify(restarted.frames));
+ const directory=path.join(root,'installation');fs.mkdirSync(directory);createInstallationStore(directory);
+ const store=openInstallationStore(directory);
+ let authorized,reader;
+ try{
+ const artifact=artifactFixture(),archive=zipFixture(artifact.entries()).bytes;
+ authorized=await authorizeFixture(store,archive,digestValue(artifact.manifest));
+ const key={host_installation_id:store.identity.host_installation_id,client_registration_id:'client.synthetic',import_request_id:'request.synthetic'};
+ const {reference:release_authorization_ref,body}=authorized.result;
+ store.recordAcceptedImport({identity:key,target_authority_service_id:identity.service_id,source_attachment_id:'attachment.synthetic',host_trust_epoch:'1',
+   package_digest:body.package_digest,package_bytes:body.package_bytes,expected_manifest_digest:body.expected_manifest_digest,
+   release_authorization_ref,validation_policy_ref:authorized.validationPolicy.reference});
+ const fd=fs.openSync(file('module.zip',archive),'r');
+ try{await store.copyImport(key,fd);}finally{fs.closeSync(fd);}
+ await store.validateImport(key);
+ assert.equal((await store.prepareMaterialization(key,{reader_sids:[],release_authorization_ref})).status,'prepared');
+ const platform=store.platformQualifications.configure(key,{profile_id:profile.bootstrap.platform_profile_ref.profile_id,
+   approval_reference:'approval.synthetic',evidence_digest:digestValue('synthetic qualification'),
+   scope_digest:store.platformQualifications.observe(key).scope_digest}).reference;
+ assert.equal((await store.sealImport(key,{platform_profile_ref:platform,release_authorization_ref})).state,'sealed');
+ const installed=await prepareWindowsControllerInstallation({store,service_id:identity.service_id,database_instance_id:identity.database_instance_id,
+   intake_refs:[store.sealedArtifact(key).intake_ref],binding_file:path.join(root,'launch.json')});
+ const config=file('installed.json',canonical({...profile,windows_installation:installed.windows_installation}));
+ const restarted=await boot(config,{attach(frame){
+   assert.equal(frame.bootstrap_authenticated,true);
+   store.registerClient({client_registration_id:'core.intake',role:'launch_coordinator',user_sid:captureInstallationPeer(frame.core_pid).descriptor.user_sid,
+    target_authority_service_ids:[identity.service_id],permissions:['intake.query'],approval_reference:'approval.synthetic'});
+   reader=installed.serveReader(frame.core_pid,'core.intake');reader.done.catch(()=>{});
+   assert.throws(()=>installed.serveReader(frame.core_pid,'core.intake'));
+ }}),second=await waitFor(()=>restarted.frames.find(frame=>frame.event==='listening'),()=>JSON.stringify(restarted.frames));
  assert.notEqual(second.service_boot_id,first.service_boot_id);
  assert.equal(second.service_id,first.service_id);
+ const denied=await start();assert.equal(denied.status,401);
+ assert.equal(JSON.parse(denied.body).error,'local_extension_session');
  await verifySignIn();
  assert.equal((await stop(restarted))[0],0);
  assert.ok(restarted.output.some(value=>value.event==='process_group_empty'&&value.stop_requested&&!value.forced));
  assert.deepEqual(exitedGroups(),[0,0,0,0]);
+ }finally{
+   reader?.close();await reader?.done.catch(()=>{});authorized?.session.close();store.close();
+ }
 });

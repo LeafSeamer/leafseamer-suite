@@ -479,11 +479,21 @@ product15 手动用例由浏览器发出独立准备请求。服务完成当前�
 
 设置 `LEAFSEAMER_OBS_EVALUATOR_WITHDRAWAL=1` 单独验证启动凭据撤下。用例仅撤下临时实例本次创建的独立评估器文件，要求原就绪截止前执行通道关闭、闸门恢复保护，并核对数据库零受理、零派发及 OBS 读回未变。
 
-设置 `LEAFSEAMER_OBS_BROWSER_REBUILD=1` 单独验证过期重建。测试先核对退役证明不足时禁止启动，随后通过人员控制操作取得退役证据，通过本机 HTTPS 管理入口在新 Job 中启动替代 Worker。浏览器重新核对新目录并准备，验证两笔就绪记录和一条替代记录，全程不点击切换。该场景使用 Windows 原生监督器和联测宿主提供的受保护安装来源。
+设置 `LEAFSEAMER_OBS_BROWSER_REBUILD=1` 单独验证过期重建。测试先核对退役证明不足时禁止启动，随后通过人员控制操作取得退役证据，通过本机 HTTPS 管理入口在新 Job 中启动替代 Worker。浏览器重新核对新目录并准备，验证两笔就绪记录和一条替代记录，全程不点击切换。该场景通过 Suite 安装服务生成绑定，使用原生监督器和独立回执查询通道。撤下查询通道后，两次请求原目录均须失败。
 
 将运行命令的筛选模式改为 `obs_cut_dispatch_guard$`，可在同样的便携实例上独立验证固定 Cut 编码和 Controller 写门。原生用例 `supervisor_create_module_obs$` 还会读取已确认目录生成的 Cut 编码，并把它交给同一个写门验证。写入用例使用合成派发授权，确认关闭写门时场景保持不变，放行时一次许可只进入一次实际 OBS 写出口，并核对设置与读回的完整四帧。
 
 上游兼容检查入口为`node scripts/check-tuf-upstream.mjs <固定源码检出目录>`；先按该提交的package-lock安装测试依赖并构建。入口核对固定提交及源码未变，把该提交的客户端测试映射到本仓实际补丁产物；上游测试依赖只供本地验证，不进入Suite运行包。
+
+#### Windows 独立 Controller 安装服务
+
+安装宿主从已核验的 `@leafseamer/suite/windows-controller-installation` 调用 `prepareWindowsControllerInstallation({store,service_id,database_instance_id,intake_refs,binding_file})`。指定 Controller 的服务与数据库标识、1 至 4 个已封存的完整引用和本代新文件的绝对路径。宿主预先保护该目录，限制读取且只允许安装宿主写入。函数逐项核对当前物化结果并释放临时租约，以独占创建方式写入本代绑定。将返回的 `windows_installation` 原样写入受保护的独立启动配置。评估器凭据另行配置。
+
+1. 预先为同一目标批准两个独立的 `launch_coordinator` 注册。核心只授予 `intake.query`，监督器授予 `intake.query` 和 `materialization.verify`。
+2. 安装宿主留在原进程。通过私有管道从受信 `supervise` 获取经核验的 `process_contained`，立即调用返回对象的 `serveReader(core_pid, readerRegistration)`。PID 仅取自该次启动的回执。
+3. 在监督器即将首次物化前调用 `serveCoordinator(supervisor_pid, coordinatorRegistration)`。两条管道各建一次，等待连接最多 5 秒，连接后请求空闲上限 90 秒，每条最多 4096 帧。宿主监听各服务的 `done`，停机调用 `close()` 并等待结束。通道失效后需重新受控启动，不能沿用旧绑定。
+
+此入口供本机安装宿主调度。绑定文件不授予扩展审批、控制权或设备写入资格。
 
 ### 备份加解密辅助程序
 

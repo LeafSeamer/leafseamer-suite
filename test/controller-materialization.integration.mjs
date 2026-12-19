@@ -34,6 +34,7 @@ import canonicalize from 'canonicalize';
 import {createInstallationStore,openInstallationStore} from '../dist/installation-store.mjs';
 import {captureInstallationPeer,createInstallationChannel} from '../dist/local-peer.mjs';
 import {serveInstallationClient} from '../dist/local-import.mjs';
+import {prepareWindowsControllerInstallation} from '../dist/windows-controller-installation.mjs';
 import {authorizeFixture} from './fixtures/release-authorization.mjs';
 import {artifactFixture,zipFixture,digestValue} from './fixtures/artifact-package.mjs';
 
@@ -759,6 +760,12 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   }
   if(runtimeInput)runtimeInput.installation_client={peer_module:new URL('../dist/local-peer.mjs',import.meta.url).href,client_module:new URL('../dist/local-import.mjs',import.meta.url).href,
     name:'\\\\.\\pipe\\LeafSeamer.Install.'+crypto.randomUUID(),channel_id:crypto.randomUUID(),server_pid:process.pid};
+  const installed=obsRebuild?await prepareWindowsControllerInstallation({store,service_id:coreIdentity.service_id,
+    database_instance_id:coreIdentity.database_instance_id,intake_refs:[sealed.intake_ref],binding_file:path.join(root,'installation.json')}):null;
+  if(installed){
+    delete runtimeInput.installation_client;
+    runtimeInput.windows_installation=installed.windows_installation;
+  }
   let gui=null;
   if((browserTransfer||obsCommand||mode.includes('_cleanup_successor')||mode.endsWith('_capabilities'))&&process.env.LEAFSEAMER_GUI_TEST_ROOT){
     const guiRoot=process.env.LEAFSEAMER_GUI_TEST_ROOT;assert.ok(path.isAbsolute(guiRoot));
@@ -816,7 +823,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     ...(obsBootContinue?{obs_keep_running:true}:{}),
     ...((browserTransfer||obs||mode.endsWith('_capabilities')||mode==='supervisor_create_module_writable_evidence_resource_open_dispatch_ready'||commandLifecycleCases.includes(mode)||commandEncodingCases.includes(mode))?{command_tls:certificate()}:{})}));
   const peer=captureInstallationPeer(process.pid).descriptor,descriptor=store.materializationClock(),suffix=crypto.randomUUID(),channelId=crypto.randomUUID();
-  const config={format:'leafseamer-installation-peer/1',pipe_suffix:suffix,channel_id:channelId,
+  const config=installed?.coordinator??{format:'leafseamer-installation-peer/1',pipe_suffix:suffix,channel_id:channelId,
     host_installation_id:store.identity.host_installation_id,authority_service_id:store.identity.authority_service_id,database_instance_id:store.identity.database_instance_id,
     server_pid:String(peer.pid),server_creation_time:peer.creation_time,session_id:String(peer.session_id),user_sid:peer.user_sid,authentication_id:peer.authentication_id,
     observer_domain:{clock_domain_id:descriptor.clock_domain_id,descriptor_digest:mode==='observer'?digestValue('other descriptor'):digestValue(descriptor)}};
@@ -858,6 +865,11 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     return mode==='challenge'?{...result,request:{...result.request,challenge_id:'wrong.challenge'}}:result;
   }};}};
   const startCoordinator=()=>{
+    if(installed){
+      service=installed.serveCoordinator(child.pid,'coordinator.synthetic');
+      service.done.catch(error=>frames.push({event:'installation-channel-failed',code:error.code??error.name}));
+      return;
+    }
     const channel=createInstallationChannel({name:'\\\\.\\pipe\\LeafSeamer.Install.'+suffix,peer:clientPeer,server:true});
     service=serveInstallationClient({store:instrumented,registration_id:'coordinator.synthetic',channel_id:channelId,channel,
       ...(obsResume||obsRebuild?{request_idle_ms:90000}:{})});
@@ -871,9 +883,14 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     await delay(100);
     store.registerClient({client_registration_id:'core.intake',role:'launch_coordinator',user_sid:corePeer.descriptor.user_sid,
       target_authority_service_ids:[coreIdentity.service_id],permissions:['intake.query'],approval_reference:'approval.synthetic'});
+    if(installed){
+      intakeService=installed.serveReader(peerFrame.pid,'core.intake');
+      intakeService.done.catch(()=>{});
+    }else{
     const client=runtimeInput.installation_client,intakeChannel=createInstallationChannel({name:client.name,peer:corePeer,server:true});
     intakeService=serveInstallationClient({store,registration_id:'core.intake',channel_id:client.channel_id,channel:intakeChannel,
       ...(obsResume||obsRebuild?{request_idle_ms:90000}:{})});intakeService.done.catch(()=>{});
+    }
     fs.writeFileSync(fixture+'.intake-ready','ready');
     await waitFor(()=>frames.find(frame=>frame.event==='registered')||child.exitCode!==null);
     assert.ok(frames.find(frame=>frame.event==='registered'),JSON.stringify({frames,stdout,stderr}));
@@ -924,6 +941,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     }
     if(!obsCut)await verifyObsCutGuard(t,{port:portable.port,password:portable.password,initial:portable.program_scene_uuid,target,
       catalog:frames.find(f=>f.event==='obs-scene-confirmed').ready,packet_hex});
+    if(installed){intakeService.close();await intakeService.done.catch(()=>{});}
     if(!obsBootContinue)await portable.stop();
     fs.writeFileSync(fixture+(obsBootContinue?'.check-old-worker':'.obs-stopped'),'ready');
     await waitFor(()=>frames.some(f=>f.event==='module-failed-retired')||child.exitCode!==null);
@@ -2300,6 +2318,7 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
       assert.equal(expired.control.gate_state,'protected');
       if(obsRebuild){
         const rebuilt=frames.find(f=>f.event==='obs-rebuilt'),next=frames.find(f=>f.event==='obs-rebuilt-ready');
+        assert.ok(frames.some(f=>f.event==='installation-withdrawn'));
         assert.notEqual(rebuilt.denied,200);
         assert.deepEqual(frames.filter(f=>f.event==='obs-start-denied').map(f=>f.code),['obs_prior_execution_replacement_retirement']);
         assert.equal(rebuilt.catalog.status,'unconfirmed');

@@ -279,6 +279,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const obsRecovery=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_RECOVERY==='1';
   const obsWithdrawal=obsCommand&&process.env.LEAFSEAMER_OBS_EVALUATOR_WITHDRAWAL==='1';
   const obsRebuild=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_REBUILD==='1';
+  const hostedObs=obsCommand&&process.env.LEAFSEAMER_OBS_INSTALLED_HOST==='1';
   if(obsRebuild)assert.ok(!obsWithdrawal);
   const obsExpiry=obsRebuild||obsWithdrawal||obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
   if(obsExpiry)assert.ok(process.env.LEAFSEAMER_GUI_TEST_ROOT&&!obsRecovery&&!process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST);
@@ -748,7 +749,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     host_trust_epoch:receipt.host_trust_epoch,manifest_digest:receipt.manifest_digest,artifact_set_digest:receipt.artifact_set_digest};
   if(mode==='receipt')binding.intake_ref={...binding.intake_ref,digest:digestValue('wrong receipt')};
   let materials;
-  if(mode.startsWith('supervisor_')){
+  if(mode.startsWith('supervisor_')&&!hostedObs){
     const lease=await store.acquireMaterialization({intake_id:sealed.intake_ref.object_id,target_authority_service_id:coreIdentity.service_id});
     assert.equal(lease.status,'available');
     try{const content=lease.content;contentPin=await pinLaunchContent(content.root.path,content.inventory,content.root.root_identity);
@@ -831,6 +832,11 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const policy={format:'leafseamer-core-bootstrap-policy/1',service_id:coreIdentity.service_id,database_instance_id:coreIdentity.database_instance_id,
     artifact_manifest_ref:{manifest_id:'synthetic-integration',revision:'1',digest:installedCoreDigest()},
     platform_profile_ref:{profile_id:profile.object_id,revision:profile.revision},policy_revision:'1',bootstrap_timeout_ms:10000,clock_backend_revision:'1'};
+  if(hostedObs){
+    assert.ok(gui&&!obsExpiry&&!obsRecovery&&!obsInterruption);
+    const {verifyInstalledObs}=await import('./fixtures/windows-installed-obs.mjs');
+    return verifyInstalledObs({controller,root,core,identity:coreIdentity,store,policy,runtime:runtimeInput,gui,portable});
+  }
   let runtime=path.join(controller,'dist');
   if(['supervisor_create_exit','supervisor_create_deny_pending'].includes(mode)){
     runtime=path.join(root,'runtime');fs.cpSync(path.join(controller,'dist'),runtime,{recursive:true});

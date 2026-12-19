@@ -487,6 +487,10 @@ product15 手动用例由浏览器发出独立准备请求。服务完成当前�
 
 #### Windows 独立 Controller 安装服务
 
+需要手动控制时，操作员先在工作台接管并查到操作已生效，管理员再通过本机入口启动 Worker。接管和释放会退役旧出口，控制权变化后需要从新连接重新读取目录。确认目录不会开闸。人员释放控制后，先前显示的目录和切换准备资格失效。
+
+在以下正式宿主用例上叠加 `LEAFSEAMER_OBS_INSTALLED_CONTROL=1`，可使用 Edge 验证接管、启动、核对场景和释放。这一用例不给操作员设备命令权限，按浏览器实际签发的会话与请求核对目录确认记录，并检查释放后旧 Job 已退役，未产生就绪或派发。
+
 隔离便携 OBS 联测可设置 `LEAFSEAMER_OBS_INSTALLED_HOST=1`，使用手动用例的 GUI 构建目录和 `supervisor_create_module_obs_cut_command$` 筛选条件，关闭其他故障及重建选项。此用例使用正式安装宿主、独立 Controller 和本机 HTTPS 管理入口完成计划、激活和首次启动，以人员令牌核对待确认的场景目录，随后检查监督日志中的原 Job 退役证据和业务库中的零派发记录。它不点击切换。测试使用临时签发的时钟证据与预先批准的测试扩展。
 
 受保护的 Windows x64 安装宿主可以直接从 `@leafseamer/suite/windows-controller-installation` 调用 `startInstalledWindowsController`。使用已经核验、禁止现场进程写入的发行目录，预先保护本代目录的父目录。安装宿主和 Controller 使用同一本机运行身份。安装库必须已批准两个仅限该 Controller 的独立注册，具体权限见下文。

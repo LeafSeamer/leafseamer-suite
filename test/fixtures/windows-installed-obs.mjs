@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import Database from 'better-sqlite3';
 import {startInstalledWindowsController} from '../../dist/windows-controller-installation.mjs';
 import {captureInstallationPeer} from '../../dist/local-peer.mjs';
 import {digest,contractHeaders,request,waitFor,windowsSite} from './windows-controller-site.mjs';
 
 export async function verifyInstalledObs({controller,root,core,identity,store,policy,runtime,gui,portable}){
-  const {manifest,ca,origin,port,profile,canonical,answerClock}=await windowsSite({controller,root,identity,assets:gui.directory});
+  const {manifest,ca,site,origin,port,profile,canonical,answerClock}=await windowsSite({controller,root,identity,assets:gui.directory});
   profile.bootstrap=policy;
   const client={role:'launch_coordinator',user_sid:captureInstallationPeer(process.pid).descriptor.user_sid,
     target_authority_service_ids:[identity.service_id],approval_reference:'approval.synthetic'};
@@ -35,7 +37,8 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     return {Cookie:session.headers['set-cookie'][0].split(';')[0],'X-CSRF-Token':session.headers['x-csrf-token']};
   }
   const launch_id=crypto.randomUUID();
-  let stopped;
+  const withControl=process.env.LEAFSEAMER_OBS_INSTALLED_CONTROL==='1';
+  let stopped,confirmation,browser;
   try{
     await answerClock(frames);
     const live=await waitFor(()=>frames.find(frame=>frame.event==='listening'));
@@ -44,9 +47,11 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     const account=async(operation,input)=>JSON.parse((await post('/auth/local-accounts/v1',{operation,request:input},auth)).body);
     const {principal_id}=await account('lookup-account',{login:'role.test'});
     const grant=await account('read-permissions',{principal_id});
-    if(!grant.permissions.includes('device.read')){
+    const permissions=[...new Set([...grant.permissions,'device.read',...(withControl?['control.read','control.acquire','control.release','request.create']:[])])];
+    assert.ok(!permissions.includes('device.command'));
+    if(permissions.length!==grant.permissions.length){
       await account('replace-permissions',{principal_id,request_id:crypto.randomUUID(),expected_revision:grant.revision,
-        permissions:[...grant.permissions,'device.read']});
+        permissions});
       auth=await login();
     }
     const manage=async(operation,input)=>JSON.parse((await post('/auth/local-extension/v1',{operation,request:input},auth)).body);
@@ -56,6 +61,18 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
       target_installation_ref:installation_ref,reuse_content_ref:null,configuration_ref}});
     const activation=await manage('activate',{...slot,request_id:crypto.randomUUID(),target_installation_ref:installation_ref,
       approval_ref:runtime.approved.approval_ref,dependency_plan_ref:plan.plan_ref});
+    const acquired=path.join(root,'acquired'),startedFile=path.join(root,'started');
+    if(withControl){
+      const input=path.join(root,'installed-browser.json');
+      const spki=crypto.createHash('sha256').update(new crypto.X509Certificate(site.cert).publicKey.export({type:'spki',format:'der'})).digest('base64');
+      fs.writeFileSync(input,JSON.stringify({origin,spki,installed:true,acquired,started:startedFile,confirmed:gui.obs.confirmed,
+        artifact_directory:process.env.LEAFSEAMER_BROWSER_ARTIFACTS}));
+      browser=promisify(execFile)(process.execPath,[path.join(gui.root,'test/controller-obs-browser-check.mjs'),
+        process.env.LEAFSEAMER_PLAYWRIGHT_MODULE,process.env.LEAFSEAMER_BROWSER_EXECUTABLE,input],{windowsHide:true,timeout:60000});
+      let failure;
+      browser.catch(error=>{failure=error;});
+      await waitFor(()=>{if(failure)throw failure;return fs.existsSync(acquired);},()=>'installed_control_timeout',30000);
+    }
     hosted.beginMaterialization();
     const started=await manage('start',{activation_ref:activation.operation_ref,launch_id,
       containment_ref:{backend:'windows_job',generation:crypto.randomUUID(),group_id:'group_'+crypto.randomBytes(32).toString('hex')}});
@@ -68,8 +85,17 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
     const catalog=JSON.parse(read.body).data;
     assert.equal(catalog.status,'unconfirmed');
     assert.deepEqual(catalog.entries.map(({scene_id,...scene})=>scene),portable.directory);
+    if(withControl){
+      fs.writeFileSync(startedFile,'started');
+      const {stdout}=await browser;
+      assert.deepEqual(JSON.parse(stdout),{browser:'Edge',acquired:true,released:true,commands:0});
+      confirmation=JSON.parse(fs.readFileSync(gui.obs.confirmed));
+      assert.equal(confirmation.actor.principal_id,principal_id);
+      assert.deepEqual(confirmation.ready,{...catalog,status:'ready',binding_revision:'2'});
+    }
   }finally{
     stopped=await hosted.close();
+    await browser?.catch(()=>{});
   }
   assert.equal(stopped.containment_id,hosted.containment.containment_id);
   assert.ok(stopped.stop_requested&&!stopped.forced&&stopped.active_processes===0&&stopped.exitCode===0,
@@ -81,7 +107,7 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
       WHERE r.attempt_id=? AND r.launch_id=? AND s.retirement_evidence=r.evidence_jcs`).raw().get(stopped.containment_id,launch_id);
     assert.equal(row?.[0],'retired');
     const [retirement,observation,evidence]=row.slice(1).map(value=>JSON.parse(value));
-    assert.equal(retirement.reason,'shutdown');
+    assert.equal(retirement.reason,withControl?'revoked':'shutdown');
     assert.equal(observation.launch_id,launch_id);
     assert.equal(observation.active_processes,0);
     assert.ok(observation.total_processes>=1);
@@ -92,6 +118,15 @@ export async function verifyInstalledObs({controller,root,core,identity,store,po
   const db=new Database(path.join(core,'controller.sqlite'),{readonly:true,fileMustExist:true});
   try{
     assert.equal(db.prepare('SELECT count(*) FROM worker_launch_preparation').pluck().get(),1);
+    const records=db.prepare('SELECT session_id,request_id,body_jcs FROM obs_scene_confirmation').raw().all();
+    assert.equal(records.length,withControl?1:0);
+    if(withControl){
+      const [[session,requestId,body]]=records;
+      assert.equal(session,confirmation.actor.session_id);
+      assert.equal(requestId,confirmation.actor.request_id);
+      assert.equal(JSON.parse(body).actor.principal_id,confirmation.actor.principal_id);
+    }
+    assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),0);
     assert.equal(db.prepare('SELECT count(*) FROM command_admission_source').pluck().get(),0);
     assert.equal(db.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),0);
     assert.equal(db.prepare('SELECT count(*) FROM command_transmission_issue').pluck().get(),0);

@@ -277,7 +277,9 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const obsCommand=mode===obsCutCommandMode,obsOpen=mode===obsCutOpenMode||obsCommand||obsAutomatic,obsCut=mode===obsCutMode||obsOpen,obs=mode===obsMode||obsCut;
   const obsRecovery=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_RECOVERY==='1';
   const obsWithdrawal=obsCommand&&process.env.LEAFSEAMER_OBS_EVALUATOR_WITHDRAWAL==='1';
-  const obsExpiry=obsWithdrawal||obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
+  const obsRebuild=obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_REBUILD==='1';
+  if(obsRebuild)assert.ok(!obsWithdrawal);
+  const obsExpiry=obsRebuild||obsWithdrawal||obsCommand&&process.env.LEAFSEAMER_OBS_BROWSER_EXPIRY==='1';
   if(obsExpiry)assert.ok(process.env.LEAFSEAMER_GUI_TEST_ROOT&&!obsRecovery&&!process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST);
   const obsInterruption=obsCommand?process.env.LEAFSEAMER_OBS_INTERRUPTION_TEST:null;
   if(obsInterruption)assert.ok(!obsRecovery&&!process.env.LEAFSEAMER_GUI_TEST_ROOT&&['report','closure','settlement','no_request','no_write'].includes(obsInterruption));
@@ -770,6 +772,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
     if(obsRecovery)gui.obs.recovery=true;
     if(obsExpiry)gui.obs.expiry=true;
     if(obsWithdrawal)gui.obs.withdrawEvaluator=true;
+    if(obsRebuild)gui.obs.rebuild=true;
   }
   let automationPeer=null,automationMaterials=null;
   const publicationGuiRoot=firstEnrollment?process.env.LEAFSEAMER_PUBLICATION_GUI_TEST_ROOT:null;
@@ -857,7 +860,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
   const startCoordinator=()=>{
     const channel=createInstallationChannel({name:'\\\\.\\pipe\\LeafSeamer.Install.'+suffix,peer:clientPeer,server:true});
     service=serveInstallationClient({store:instrumented,registration_id:'coordinator.synthetic',channel_id:channelId,channel,
-      ...(obsResume?{request_idle_ms:90000}:{})});
+      ...(obsResume||obsRebuild?{request_idle_ms:90000}:{})});
     service.done.catch(error=>frames.push({event:'installation-channel-failed',code:error.code??error.name}));
   };
   if(!runtimeMode)startCoordinator();
@@ -870,7 +873,7 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
       target_authority_service_ids:[coreIdentity.service_id],permissions:['intake.query'],approval_reference:'approval.synthetic'});
     const client=runtimeInput.installation_client,intakeChannel=createInstallationChannel({name:client.name,peer:corePeer,server:true});
     intakeService=serveInstallationClient({store,registration_id:'core.intake',channel_id:client.channel_id,channel:intakeChannel,
-      ...(obsResume?{request_idle_ms:90000}:{})});intakeService.done.catch(()=>{});
+      ...(obsResume||obsRebuild?{request_idle_ms:90000}:{})});intakeService.done.catch(()=>{});
     fs.writeFileSync(fixture+'.intake-ready','ready');
     await waitFor(()=>frames.find(frame=>frame.event==='registered')||child.exitCode!==null);
     assert.ok(frames.find(frame=>frame.event==='registered'),JSON.stringify({frames,stdout,stderr}));
@@ -903,8 +906,12 @@ for(const mode of ['verified','receipt','observer','challenge','target','peer','
       browserCheck=once(driver,'close').then(([code])=>({code,stdout,stderr}));
       browserCheck.catch(()=>{});
     }
-    await waitFor(()=>frames.some(f=>f.event==='obs-module-samples'||f.event==='unavailable')||child.exitCode!==null,obsResume?65000:obsCommand?45000:15000);
+    await waitFor(()=>frames.some(f=>f.event==='obs-module-samples'||f.event==='unavailable')||child.exitCode!==null,obsResume||obsRebuild?65000:obsCommand?45000:15000);
     if(browserCheck&&!frames.some(f=>f.event==='obs-module-samples')){
+      if(obsRebuild){
+        for(const {event,code,cause,message} of frames.filter(f=>['unavailable','obs-start-denied','obs-rebuilt','obs-ready-expired'].includes(f.event)))
+          t.diagnostic(JSON.stringify({event,code,cause,reason:/^obs_rebuild_[a-z0-9_]+$/.test(message)?message:undefined}));
+      }
       const result=await browserCheck;assert.equal(result.code,0,result.stderr);
     }
     assert.ok(frames.some(f=>f.event==='obs-module-samples'),JSON.stringify(frames.map(({event,stage,code,cause,message})=>
@@ -2291,10 +2298,25 @@ print('schema and cross-object checks passed')`,specimen],{cwd:path.join(suiteRo
       }else assert.ok(BigInt(expired.tick)>=BigInt(opened.ready.value.expires_tick_ns));
       assert.deepEqual(expired.state.ready_devices,[]);
       assert.equal(expired.control.gate_state,'protected');
+      if(obsRebuild){
+        const rebuilt=frames.find(f=>f.event==='obs-rebuilt'),next=frames.find(f=>f.event==='obs-rebuilt-ready');
+        assert.notEqual(rebuilt.denied,200);
+        assert.deepEqual(frames.filter(f=>f.event==='obs-start-denied').map(f=>f.code),['obs_prior_execution_replacement_retirement']);
+        assert.equal(rebuilt.catalog.status,'unconfirmed');
+        assert.notEqual(rebuilt.catalog.device_session_id,directory.device_session_id);
+        assert.deepEqual(rebuilt.state.ready_devices,[]);
+        assert.notEqual(next.ready.ref.id,opened.ready.ref.id);
+        assert.equal(next.resource.value.inventory.prior_execution.length,1);
+        const [prior]=next.resource.value.inventory.prior_execution;
+        assert.equal(prior.ipc_session_id,opened.ready.value.binding.ipc_session_id);
+        assert.equal(prior.retirement.state,'retired');
+        assert.deepEqual(prior.commands,[]);
+      }
       child.stdin.write('stop\n');assert.equal((await ended)[0],0);
       const db=new Database(path.join(core,'controller.sqlite'),{readonly:true,fileMustExist:true});
       try{
-        assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),1);
+        assert.equal(db.prepare('SELECT count(*) FROM device_initial_ready').pluck().get(),obsRebuild?2:1);
+        if(obsRebuild)assert.equal(db.prepare('SELECT count(*) FROM obs_worker_launch_replacement').pluck().get(),1);
         assert.equal(db.prepare('SELECT count(*) FROM command_admission_source').pluck().get(),0);
         assert.equal(db.prepare("SELECT count(*) FROM execution_frame_record WHERE message_type='DISPATCH'").pluck().get(),0);
         assert.equal(db.prepare('SELECT count(*) FROM command_transmission_issue').pluck().get(),0);
